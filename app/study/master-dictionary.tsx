@@ -1,7 +1,8 @@
-import React, { useCallback, useMemo, useState } from "react";
+import React, { useCallback, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   FlatList,
+  PanResponder,
   ScrollView,
   StyleSheet,
   Text,
@@ -17,6 +18,7 @@ import api from "../../services/api";
 import { useTheme } from "@/src/context/ThemeContext";
 import { parseWord } from "../../src/utils/wordParser";
 import { copyTextToClipboard } from "../../src/utils/clipboard";
+import { inferTopicFromMeaning } from "../../src/utils/topicClassifier";
 import masterData from "@/assets/data/vocab_master.json";
 
 interface DictEntry {
@@ -26,6 +28,7 @@ interface DictEntry {
   meaning: string;
   tocfl: string;
   topic: string;
+  pos?: string;
   isUserAdded: boolean;
   orderIndex: number;
 }
@@ -47,6 +50,44 @@ function inferTocfl(rawLevel?: string, topicTitle?: string): string {
   return "Khác";
 }
 
+function ColumnResizeHandle({
+  onDelta,
+  borderColor,
+}: {
+  onDelta: (dx: number) => void;
+  borderColor: string;
+}) {
+  const startWidthDeltaRef = useRef(0);
+  const panResponder = useMemo(
+    () =>
+      PanResponder.create({
+        onStartShouldSetPanResponder: () => true,
+        onMoveShouldSetPanResponder: () => true,
+        onPanResponderGrant: () => {
+          startWidthDeltaRef.current = 0;
+        },
+        onPanResponderMove: (_evt, gesture) => {
+          const step = gesture.dx - startWidthDeltaRef.current;
+          if (Math.abs(step) >= 2) {
+            startWidthDeltaRef.current = gesture.dx;
+            onDelta(step);
+          }
+        },
+      }),
+    [onDelta]
+  );
+
+  return (
+    <View
+      {...panResponder.panHandlers}
+      style={[
+        styles.resizeHandle,
+        { borderRightColor: borderColor },
+      ]}
+    />
+  );
+}
+
 export default function MasterDictionaryScreen() {
   const { colors, isDark } = useTheme();
   const router = useRouter();
@@ -57,9 +98,26 @@ export default function MasterDictionaryScreen() {
   const [search, setSearch] = useState("");
   const [selectedTocfl, setSelectedTocfl] = useState<string>("Tất cả");
   const [selectedTopic, setSelectedTopic] = useState<string>("Tất cả");
-  const [sortBy, setSortBy] = useState<"newest" | "tocfl" | "pinyin">("newest");
+  const [sortBy, setSortBy] = useState<"newest" | "tocfl" | "pinyin">("tocfl");
   const [selectedSet, setSelectedSet] = useState<Record<string, boolean>>({});
   const [notice, setNotice] = useState<string | null>(null);
+  const [topicsExpanded, setTopicsExpanded] = useState(true);
+
+  // Tùy chỉnh thu phóng & độ rộng cột (kéo thả như Excel)
+  const [zoom, setZoom] = useState(1.0);
+  const [colWidths, setColWidths] = useState({
+    word: 98,
+    pinyin: 120,
+    meaning: 205,
+    meta: 145,
+  });
+
+  const resizeCol = useCallback((col: keyof typeof colWidths, delta: number) => {
+    setColWidths((prev) => ({
+      ...prev,
+      [col]: Math.max(64, Math.min(380, Math.round(prev[col] + delta))),
+    }));
+  }, []);
 
   const showNotice = (msg: string) => {
     setNotice(msg);
@@ -74,7 +132,7 @@ export default function MasterDictionaryScreen() {
         const built: DictEntry[] = [];
         let idx = 0;
         for (const list of res.data.data) {
-          const topicName = String(list.title || "Bài học").trim();
+          const lessonTitle = String(list.title || "Bài học").trim();
           const rawWords = Array.isArray(list.words) ? [...list.words].reverse() : [];
           for (const w of rawWords) {
             const p = parseWord(w.term || w.word || "", w.def || w.meaning || "");
@@ -84,8 +142,8 @@ export default function MasterDictionaryScreen() {
               word: p.word,
               pinyin: p.pinyin || p.reading || "",
               meaning: p.meaning || "",
-              tocfl: inferTocfl(p.jlpt || p.level, topicName),
-              topic: topicName,
+              tocfl: inferTocfl(p.jlpt || p.level, lessonTitle),
+              topic: inferTopicFromMeaning(p.meaning || lessonTitle),
               isUserAdded: true,
               orderIndex: idx++,
             });
@@ -109,16 +167,20 @@ export default function MasterDictionaryScreen() {
   const masterEntries: DictEntry[] = useMemo(() => {
     const raw = (masterData as any)?.words || [];
     return raw
-      .map((w: any, idx: number) => ({
-        id: `master_${idx}`,
-        word: String(w.word || "").trim(),
-        pinyin: String(w.pinyin || "").trim(),
-        meaning: String(w.meaning || "").trim(),
-        tocfl: inferTocfl(w.level),
-        topic: "Giáo trình Đương Đại",
-        isUserAdded: false,
-        orderIndex: 100000 + idx,
-      }))
+      .map((w: any, idx: number) => {
+        const meaning = String(w.meaning || "").trim();
+        return {
+          id: `master_${idx}`,
+          word: String(w.word || "").trim(),
+          pinyin: String(w.pinyin || "").trim(),
+          meaning,
+          tocfl: inferTocfl(w.level),
+          topic: String(w.topic || "").trim() || inferTopicFromMeaning(meaning),
+          pos: String(w.pos || "").trim(),
+          isUserAdded: false,
+          orderIndex: 100000 + idx,
+        };
+      })
       .filter((e: DictEntry) => e.word);
   }, []);
 
@@ -144,15 +206,14 @@ export default function MasterDictionaryScreen() {
   }, [allEntries]);
 
   const topicOptions = useMemo(() => {
-    const seen = new Set<string>();
-    const list: string[] = [];
+    const counts = new Map<string, number>();
     for (const e of allEntries) {
-      if (!seen.has(e.topic)) {
-        seen.add(e.topic);
-        list.push(e.topic);
-      }
+      counts.set(e.topic, (counts.get(e.topic) || 0) + 1);
     }
-    return ["Tất cả", ...list];
+    const sorted = Array.from(counts.entries())
+      .sort((a, b) => b[1] - a[1])
+      .map(([name]) => name);
+    return ["Tất cả", ...sorted];
   }, [allEntries]);
 
   const filteredEntries = useMemo(() => {
@@ -172,7 +233,9 @@ export default function MasterDictionaryScreen() {
     if (sortBy === "tocfl") {
       return [...list].sort((a, b) => {
         const diff = (TOCFL_RANK[a.tocfl] || 99) - (TOCFL_RANK[b.tocfl] || 99);
-        return diff !== 0 ? diff : a.orderIndex - b.orderIndex;
+        if (diff !== 0) return diff;
+        const topicDiff = a.topic.localeCompare(b.topic);
+        return topicDiff !== 0 ? topicDiff : a.orderIndex - b.orderIndex;
       });
     }
     if (sortBy === "pinyin") {
@@ -222,6 +285,15 @@ export default function MasterDictionaryScreen() {
   const rowEvenBg = isDark ? "#0F172A" : "#FFFFFF";
   const rowOddBg = isDark ? "#131C2E" : "#F8FAFC";
 
+  const wCheck = Math.round(36 * zoom);
+  const wIdx = Math.round(42 * zoom);
+  const wWord = Math.round(colWidths.word * zoom);
+  const wPinyin = Math.round(colWidths.pinyin * zoom);
+  const wMeaning = Math.round(colWidths.meaning * zoom);
+  const wMeta = Math.round(colWidths.meta * zoom);
+  const wSpeak = Math.round(46 * zoom);
+  const totalTableWidth = wCheck + wIdx + wWord + wPinyin + wMeaning + wMeta + wSpeak;
+
   const renderRow = ({ item, index }: { item: DictEntry; index: number }) => {
     const checked = Boolean(selectedSet[item.id]);
     return (
@@ -229,6 +301,7 @@ export default function MasterDictionaryScreen() {
         style={[
           styles.row,
           {
+            minHeight: Math.round(38 * zoom),
             backgroundColor: index % 2 === 0 ? rowEvenBg : rowOddBg,
             borderBottomColor: gridBorder,
           },
@@ -238,17 +311,23 @@ export default function MasterDictionaryScreen() {
           onPress={() =>
             setSelectedSet((prev) => ({ ...prev, [item.id]: !prev[item.id] }))
           }
-          style={[styles.cell, styles.colCheck, { borderRightColor: gridBorder }]}
+          style={[styles.cell, { width: wCheck, alignItems: "center", paddingHorizontal: 0, borderRightColor: gridBorder }]}
         >
           <MaterialIcons
             name={checked ? "check-box" : "check-box-outline-blank"}
-            size={17}
+            size={Math.round(16 * zoom)}
             color={checked ? colors.blue : colors.textMuted}
           />
         </TouchableOpacity>
 
-        <View style={[styles.cell, styles.colIdx, { borderRightColor: gridBorder }]}>
-          <Text style={[styles.cellMuted, { color: colors.textMuted, fontVariant: ["tabular-nums"] }]}>
+        <View style={[styles.cell, { width: wIdx, alignItems: "center", paddingHorizontal: 4, borderRightColor: gridBorder }]}>
+          <Text
+            style={{
+              fontSize: Math.round(11 * zoom),
+              color: colors.textMuted,
+              fontVariant: ["tabular-nums"],
+            }}
+          >
             {index + 1}
           </Text>
         </View>
@@ -264,39 +343,54 @@ export default function MasterDictionaryScreen() {
               },
             })
           }
-          style={[styles.cell, styles.colWord, { borderRightColor: gridBorder }]}
+          style={[styles.cell, { width: wWord, borderRightColor: gridBorder }]}
         >
-          <Text style={[styles.wordText, { color: colors.text }]} numberOfLines={1}>
+          <Text
+            style={{ fontSize: Math.round(15 * zoom), fontWeight: "700", color: colors.text }}
+            numberOfLines={1}
+          >
             {item.word}
           </Text>
         </TouchableOpacity>
 
-        <View style={[styles.cell, styles.colPinyin, { borderRightColor: gridBorder }]}>
-          <Text style={[styles.cellText, { color: colors.textMuted }]} numberOfLines={1}>
+        <View style={[styles.cell, { width: wPinyin, borderRightColor: gridBorder }]}>
+          <Text
+            style={{ fontSize: Math.round(12 * zoom), color: colors.textMuted }}
+            numberOfLines={1}
+          >
             {item.pinyin || "—"}
           </Text>
         </View>
 
-        <View style={[styles.cell, styles.colMeaning, { borderRightColor: gridBorder }]}>
-          <Text style={[styles.cellText, { color: colors.text }]} numberOfLines={2}>
+        <View style={[styles.cell, { width: wMeaning, borderRightColor: gridBorder }]}>
+          <Text
+            style={{ fontSize: Math.round(12 * zoom), color: colors.text }}
+            numberOfLines={2}
+          >
             {item.meaning || "—"}
           </Text>
         </View>
 
-        <View style={[styles.cell, styles.colMeta, { borderRightColor: gridBorder }]}>
-          <Text style={[styles.metaLevel, { color: colors.blue }]} numberOfLines={1}>
-            {item.tocfl}
+        <View style={[styles.cell, { width: wMeta, borderRightColor: gridBorder }]}>
+          <Text
+            style={{ fontSize: Math.round(11 * zoom), fontWeight: "600", color: colors.blue }}
+            numberOfLines={1}
+          >
+            {item.tocfl}{item.pos ? ` · ${item.pos}` : ""}
           </Text>
-          <Text style={[styles.metaTopic, { color: colors.textMuted }]} numberOfLines={1}>
+          <Text
+            style={{ fontSize: Math.round(10 * zoom), color: colors.textMuted }}
+            numberOfLines={1}
+          >
             {item.topic}
           </Text>
         </View>
 
         <TouchableOpacity
           onPress={() => speak(item.word)}
-          style={[styles.cell, styles.colSpeak]}
+          style={[styles.cell, { width: wSpeak, alignItems: "center", borderRightWidth: 0, paddingHorizontal: 0 }]}
         >
-          <MaterialIcons name="volume-up" size={17} color={colors.blue} />
+          <MaterialIcons name="volume-up" size={Math.round(17 * zoom)} color={colors.blue} />
         </TouchableOpacity>
       </View>
     );
@@ -324,18 +418,36 @@ export default function MasterDictionaryScreen() {
           <Text style={[styles.title, { color: colors.text }]}>Từ điển tổng</Text>
           <Text style={[styles.sub, { color: colors.textMuted }]}>
             {filteredEntries.length} / {allEntries.length} từ
-            {loadingUser ? " · Đang đồng bộ từ mới..." : ""}
+            {loadingUser ? " · Đang đồng bộ..." : ""}
           </Text>
         </View>
 
-        <TouchableOpacity
-          onPress={fetchUserWords}
-          style={[styles.iconBtn, { marginRight: 2 }]}
-        >
+        {/* Zoom - / + */}
+        <View style={[styles.zoomBox, { borderColor: colors.border, backgroundColor: colors.background }]}>
+          <TouchableOpacity
+            onPress={() => setZoom((z) => Math.max(0.75, +(z - 0.1).toFixed(2)))}
+            style={styles.zoomBtn}
+          >
+            <Text style={{ color: colors.text, fontWeight: "700", fontSize: 14 }}>−</Text>
+          </TouchableOpacity>
+          <TouchableOpacity onPress={() => setZoom(1.0)} style={{ paddingHorizontal: 4 }}>
+            <Text style={{ color: colors.textMuted, fontSize: 11, fontWeight: "600", fontVariant: ["tabular-nums"] }}>
+              {Math.round(zoom * 100)}%
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            onPress={() => setZoom((z) => Math.min(1.5, +(z + 0.1).toFixed(2)))}
+            style={styles.zoomBtn}
+          >
+            <Text style={{ color: colors.text, fontWeight: "700", fontSize: 14 }}>+</Text>
+          </TouchableOpacity>
+        </View>
+
+        <TouchableOpacity onPress={fetchUserWords} style={styles.iconBtn}>
           {loadingUser ? (
             <ActivityIndicator size="small" color={colors.blue} />
           ) : (
-            <MaterialIcons name="refresh" size={20} color={colors.textMuted} />
+            <MaterialIcons name="refresh" size={19} color={colors.textMuted} />
           )}
         </TouchableOpacity>
 
@@ -356,7 +468,7 @@ export default function MasterDictionaryScreen() {
         </View>
       ) : null}
 
-      {/* Compact Filters */}
+      {/* Wrapped Filters (không bị tràn hay kẹt kéo ngang) */}
       <View style={[styles.filterBox, { backgroundColor: colors.surface, borderBottomColor: colors.border }]}>
         <View style={[styles.searchRow, { borderColor: colors.border, backgroundColor: colors.background }]}>
           <MaterialIcons name="search" size={17} color={colors.textMuted} />
@@ -374,8 +486,8 @@ export default function MasterDictionaryScreen() {
           ) : null}
         </View>
 
-        {/* TOCFL Level Chips + Sort */}
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
+        {/* TOCFL + Sort (wrapped) */}
+        <View style={styles.wrapRow}>
           {tocflOptions.map((lv) => {
             const active = selectedTocfl === lv;
             return (
@@ -394,10 +506,9 @@ export default function MasterDictionaryScreen() {
               </TouchableOpacity>
             );
           })}
-          <View style={{ width: 1, backgroundColor: colors.border, marginHorizontal: 2 }} />
           {[
-            { id: "newest", label: "Mới nhất" },
             { id: "tocfl", label: "Xếp TOCFL" },
+            { id: "newest", label: "Mới nhất" },
             { id: "pinyin", label: "A-Z" },
           ].map((s) => {
             const active = sortBy === s.id;
@@ -417,76 +528,108 @@ export default function MasterDictionaryScreen() {
               </TouchableOpacity>
             );
           })}
-        </ScrollView>
+          <TouchableOpacity
+            onPress={() => setTopicsExpanded((v) => !v)}
+            style={[styles.chip, { borderColor: colors.border, backgroundColor: colors.background }]}
+          >
+            <Text style={[styles.chipText, { color: colors.blue }]}>
+              {topicsExpanded ? "Ẩn chủ đề ▲" : `Chủ đề (${selectedTopic}) ▼`}
+            </Text>
+          </TouchableOpacity>
+        </View>
 
-        {/* Topic Chips */}
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
-          {topicOptions.map((tp) => {
-            const active = selectedTopic === tp;
-            return (
-              <TouchableOpacity
-                key={tp}
-                onPress={() => setSelectedTopic(tp)}
-                style={[
-                  styles.chip,
-                  {
-                    borderColor: active ? colors.blue : colors.border,
-                    backgroundColor: active ? (isDark ? "#1E3A5F" : "#EFF6FF") : colors.background,
-                  },
-                ]}
-              >
-                <Text
+        {/* Wrapped Topic Chips */}
+        {topicsExpanded ? (
+          <View style={styles.wrapRow}>
+            {topicOptions.map((tp) => {
+              const active = selectedTopic === tp;
+              return (
+                <TouchableOpacity
+                  key={tp}
+                  onPress={() => setSelectedTopic(tp)}
                   style={[
-                    styles.chipText,
-                    { color: active ? colors.blue : colors.textMuted },
+                    styles.chip,
+                    {
+                      borderColor: active ? colors.blue : colors.border,
+                      backgroundColor: active ? (isDark ? "#1E3A5F" : "#EFF6FF") : colors.background,
+                    },
                   ]}
                 >
-                  {tp}
-                </Text>
-              </TouchableOpacity>
-            );
-          })}
-        </ScrollView>
+                  <Text
+                    style={[
+                      styles.chipText,
+                      { color: active ? colors.blue : colors.textMuted },
+                    ]}
+                  >
+                    {tp}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        ) : null}
       </View>
 
-      {/* Excel-style Grid */}
+      {/* Excel-style Grid (kéo cạnh cột để chỉnh to nhỏ) */}
       <ScrollView horizontal showsHorizontalScrollIndicator>
-        <View style={{ minWidth: 655, flex: 1 }}>
-          {/* Table Header */}
+        <View style={{ minWidth: totalTableWidth, flex: 1 }}>
           <View
             style={[
               styles.row,
               styles.headerRow,
-              { backgroundColor: headerBg, borderBottomColor: gridBorder, borderTopColor: gridBorder },
+              {
+                minHeight: Math.round(36 * zoom),
+                backgroundColor: headerBg,
+                borderBottomColor: gridBorder,
+                borderTopColor: gridBorder,
+              },
             ]}
           >
             <TouchableOpacity
               onPress={toggleSelectAll}
-              style={[styles.cell, styles.colCheck, { borderRightColor: gridBorder }]}
+              style={[styles.cell, { width: wCheck, alignItems: "center", paddingHorizontal: 0, borderRightColor: gridBorder }]}
             >
               <MaterialIcons
                 name={selectedCount > 0 ? "check-box" : "check-box-outline-blank"}
-                size={17}
+                size={Math.round(16 * zoom)}
                 color={selectedCount > 0 ? colors.blue : colors.textMuted}
               />
             </TouchableOpacity>
-            <View style={[styles.cell, styles.colIdx, { borderRightColor: gridBorder }]}>
-              <Text style={[styles.thText, { color: colors.textMuted }]}>#</Text>
+
+            <View style={[styles.cell, { width: wIdx, alignItems: "center", paddingHorizontal: 4, borderRightColor: gridBorder }]}>
+              <Text style={[styles.thText, { fontSize: Math.round(12 * zoom), color: colors.textMuted }]}>#</Text>
             </View>
-            <View style={[styles.cell, styles.colWord, { borderRightColor: gridBorder }]}>
-              <Text style={[styles.thText, { color: colors.text }]}>Hán tự</Text>
+
+            <View style={[styles.cell, styles.headerCellRel, { width: wWord, borderRightWidth: 0 }]}>
+              <Text style={[styles.thText, { fontSize: Math.round(12 * zoom), color: colors.text }]} numberOfLines={1}>
+                Hán tự
+              </Text>
+              <ColumnResizeHandle onDelta={(dx) => resizeCol("word", dx)} borderColor={gridBorder} />
             </View>
-            <View style={[styles.cell, styles.colPinyin, { borderRightColor: gridBorder }]}>
-              <Text style={[styles.thText, { color: colors.text }]}>Pinyin</Text>
+
+            <View style={[styles.cell, styles.headerCellRel, { width: wPinyin, borderRightWidth: 0 }]}>
+              <Text style={[styles.thText, { fontSize: Math.round(12 * zoom), color: colors.text }]} numberOfLines={1}>
+                Pinyin
+              </Text>
+              <ColumnResizeHandle onDelta={(dx) => resizeCol("pinyin", dx)} borderColor={gridBorder} />
             </View>
-            <View style={[styles.cell, styles.colMeaning, { borderRightColor: gridBorder }]}>
-              <Text style={[styles.thText, { color: colors.text }]}>Nghĩa</Text>
+
+            <View style={[styles.cell, styles.headerCellRel, { width: wMeaning, borderRightWidth: 0 }]}>
+              <Text style={[styles.thText, { fontSize: Math.round(12 * zoom), color: colors.text }]} numberOfLines={1}>
+                Nghĩa
+              </Text>
+              <ColumnResizeHandle onDelta={(dx) => resizeCol("meaning", dx)} borderColor={gridBorder} />
             </View>
-            <View style={[styles.cell, styles.colMeta, { borderRightColor: gridBorder }]}>
-              <Text style={[styles.thText, { color: colors.text }]}>TOCFL / Chủ đề</Text>
+
+            <View style={[styles.cell, styles.headerCellRel, { width: wMeta, borderRightWidth: 0 }]}>
+              <Text style={[styles.thText, { fontSize: Math.round(12 * zoom), color: colors.text }]} numberOfLines={1}>
+                TOCFL / Chủ đề
+              </Text>
+              <ColumnResizeHandle onDelta={(dx) => resizeCol("meta", dx)} borderColor={gridBorder} />
             </View>
-            <View style={[styles.cell, styles.colSpeak]}>
-              <Text style={[styles.thText, { color: colors.text }]}>Loa</Text>
+
+            <View style={[styles.cell, { width: wSpeak, alignItems: "center", borderRightWidth: 0, paddingHorizontal: 0 }]}>
+              <Text style={[styles.thText, { fontSize: Math.round(12 * zoom), color: colors.text }]}>Loa</Text>
             </View>
           </View>
 
@@ -517,19 +660,31 @@ const styles = StyleSheet.create({
   topBar: {
     flexDirection: "row",
     alignItems: "center",
-    paddingHorizontal: 12,
+    paddingHorizontal: 10,
     paddingBottom: 10,
     borderBottomWidth: 1,
     gap: 6,
   },
-  iconBtn: { padding: 6 },
+  iconBtn: { padding: 5 },
   title: { fontSize: 16, fontWeight: "700" },
   sub: { fontSize: 11, marginTop: 1 },
+  zoomBox: {
+    flexDirection: "row",
+    alignItems: "center",
+    borderWidth: 1,
+    borderRadius: 6,
+    height: 30,
+  },
+  zoomBtn: {
+    paddingHorizontal: 8,
+    height: "100%",
+    justifyContent: "center",
+  },
   copyBtn: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 5,
-    paddingHorizontal: 10,
+    gap: 4,
+    paddingHorizontal: 9,
     paddingVertical: 7,
     borderRadius: 6,
   },
@@ -555,21 +710,37 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   searchInput: { flex: 1, fontSize: 13, paddingVertical: 0 },
-  chipRow: { gap: 6, paddingVertical: 1 },
+  wrapRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 6,
+  },
   chip: {
-    paddingHorizontal: 10,
-    paddingVertical: 5,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
     borderRadius: 6,
     borderWidth: 1,
   },
-  chipText: { fontSize: 12, fontWeight: "600" },
+  chipText: { fontSize: 11, fontWeight: "600" },
   headerRow: {
     borderTopWidth: 1,
+  },
+  headerCellRel: {
+    position: "relative",
+    paddingRight: 14,
+  },
+  resizeHandle: {
+    position: "absolute",
+    right: 0,
+    top: 0,
+    bottom: 0,
+    width: 14,
+    borderRightWidth: 2,
+    cursor: "col-resize" as any,
   },
   row: {
     flexDirection: "row",
     borderBottomWidth: 1,
-    minHeight: 40,
   },
   cell: {
     justifyContent: "center",
@@ -577,17 +748,5 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
     borderRightWidth: 1,
   },
-  colCheck: { width: 38, alignItems: "center", paddingHorizontal: 0 },
-  colIdx: { width: 42, alignItems: "center", paddingHorizontal: 4 },
-  colWord: { width: 96 },
-  colPinyin: { width: 115 },
-  colMeaning: { width: 185 },
-  colMeta: { width: 132 },
-  colSpeak: { width: 47, alignItems: "center", borderRightWidth: 0, paddingHorizontal: 0 },
-  thText: { fontSize: 12, fontWeight: "700" },
-  cellText: { fontSize: 12 },
-  cellMuted: { fontSize: 11 },
-  wordText: { fontSize: 15, fontWeight: "700" },
-  metaLevel: { fontSize: 11, fontWeight: "600" },
-  metaTopic: { fontSize: 10 },
+  thText: { fontWeight: "700" },
 });

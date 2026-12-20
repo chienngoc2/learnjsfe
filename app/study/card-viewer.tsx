@@ -30,6 +30,7 @@ import Animated, {
 } from "react-native-reanimated";
 import { parseWord } from "../../src/utils/wordParser";
 import { copyTextToClipboard } from "../../src/utils/clipboard";
+import { inferTopicFromMeaning } from "../../src/utils/topicClassifier";
 import StrokeOrderPractice from "../../components/StrokeOrderPractice";
 import WordAnalysisModal from "../../components/WordAnalysisModal";
 import masterData from "@/assets/data/vocab_master.json";
@@ -74,6 +75,7 @@ export default function CardViewer() {
   const [originalWords, setOriginalWords] = useState<any[]>([]);
   const [sortCopyVisible, setSortCopyVisible] = useState(false);
   const [sortMode, setSortMode] = useState<"default" | "newest" | "pinyin" | "length" | "random">("default");
+  const [selectedLessonTopic, setSelectedLessonTopic] = useState<string>("Tất cả");
   const [selectedCopySet, setSelectedCopySet] = useState<Record<string, boolean>>({});
 
   // 🌟 Toàn bộ kho từ vựng (1141 từ Master TOCFL + từ các bài học server)
@@ -258,27 +260,60 @@ export default function CardViewer() {
     setTimeout(() => setToastMsg(null), 2500);
   };
 
-  const applySort = (mode: "default" | "newest" | "pinyin" | "length" | "random") => {
-    const source = originalWords.length > 0 ? [...originalWords] : [...words];
-    let sorted = source;
+  const masterTopicMap = React.useMemo(() => {
+    const map = new Map<string, string>();
+    const raw = (masterData as any)?.words || [];
+    for (const w of raw) {
+      if (w.word && w.topic) map.set(String(w.word).trim(), String(w.topic));
+    }
+    return map;
+  }, []);
+
+  const getWordTopic = React.useCallback(
+    (item: any) => {
+      const p = parseWord(item.term || item.word || "", item.def || item.meaning || "");
+      return masterTopicMap.get(p.word) || inferTopicFromMeaning(p.meaning || "");
+    },
+    [masterTopicMap]
+  );
+
+  const lessonTopicCounts = React.useMemo(() => {
+    const base = originalWords.length > 0 ? originalWords : words;
+    const counts = new Map<string, number>();
+    for (const item of base) {
+      const tp = getWordTopic(item);
+      counts.set(tp, (counts.get(tp) || 0) + 1);
+    }
+    return Array.from(counts.entries()).sort((a, b) => b[1] - a[1]);
+  }, [originalWords, words, getWordTopic]);
+
+  const applySort = (
+    mode: "default" | "newest" | "pinyin" | "length" | "random",
+    topicFilter: string = selectedLessonTopic
+  ) => {
+    const base = originalWords.length > 0 ? [...originalWords] : [...words];
+    const filtered =
+      topicFilter === "Tất cả" ? base : base.filter((w) => getWordTopic(w) === topicFilter);
+    let sorted = filtered;
     if (mode === "newest") {
-      sorted = [...source].reverse();
+      sorted = [...filtered].reverse();
     } else if (mode === "pinyin") {
-      sorted = [...source].sort((a, b) => {
+      sorted = [...filtered].sort((a, b) => {
         const pa = parseWord(a.term || a.word || "", a.def || a.meaning || "");
         const pb = parseWord(b.term || b.word || "", b.def || b.meaning || "");
         return (pa.pinyin || pa.word).localeCompare(pb.pinyin || pb.word);
       });
     } else if (mode === "length") {
-      sorted = [...source].sort((a, b) => {
+      sorted = [...filtered].sort((a, b) => {
         const wa = parseWord(a.term || a.word || "", a.def || a.meaning || "").word;
         const wb = parseWord(b.term || b.word || "", b.def || b.meaning || "").word;
         return wa.length - wb.length;
       });
     } else if (mode === "random") {
-      sorted = [...source].sort(() => Math.random() - 0.5);
+      sorted = [...filtered].sort(() => Math.random() - 0.5);
     }
     setSortMode(mode);
+    setSelectedLessonTopic(topicFilter);
     setWords(sorted);
     setIndex(0);
     rotate.value = 0;
@@ -529,6 +564,81 @@ export default function CardViewer() {
             <Text style={[styles.toastText, { color: isDark ? "#FDE68A" : "#92400E" }]}>
               {toastMsg}
             </Text>
+          </View>
+        )}
+
+        {/* SORT & CHIA CHỦ ĐỀ NHANH TRONG BÀI */}
+        {!isPriorityMode && (originalWords.length > 0 || words.length > 0) && (
+          <View style={{ paddingHorizontal: 14, paddingBottom: 6, gap: 6 }}>
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
+              {[
+                { id: "default", label: "Mặc định" },
+                { id: "newest", label: "Mới nhất" },
+                { id: "pinyin", label: "A-Z" },
+                { id: "length", label: "Ngắn→Dài" },
+                { id: "random", label: "Trộn" },
+              ].map((opt) => {
+                const active = sortMode === opt.id;
+                return (
+                  <TouchableOpacity
+                    key={opt.id}
+                    onPress={() => applySort(opt.id as any, selectedLessonTopic)}
+                    style={{
+                      paddingHorizontal: 9,
+                      paddingVertical: 4,
+                      borderRadius: 6,
+                      borderWidth: 1,
+                      borderColor: active ? colors.indigo : colors.border,
+                      backgroundColor: active ? colors.indigo : colors.surface,
+                    }}
+                  >
+                    <Text style={{ fontSize: 11, fontWeight: "600", color: active ? "#FFF" : colors.textMuted }}>
+                      {opt.label}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+            {lessonTopicCounts.length > 1 && (
+              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                <TouchableOpacity
+                  onPress={() => applySort(sortMode, "Tất cả")}
+                  style={{
+                    paddingHorizontal: 9,
+                    paddingVertical: 4,
+                    borderRadius: 6,
+                    borderWidth: 1,
+                    borderColor: selectedLessonTopic === "Tất cả" ? colors.emerald : colors.border,
+                    backgroundColor: selectedLessonTopic === "Tất cả" ? (isDark ? "#064E3B" : "#ECFDF5") : colors.surface,
+                  }}
+                >
+                  <Text style={{ fontSize: 11, fontWeight: "600", color: selectedLessonTopic === "Tất cả" ? colors.emerald : colors.textMuted }}>
+                    Tất cả ({originalWords.length || words.length})
+                  </Text>
+                </TouchableOpacity>
+                {lessonTopicCounts.map(([tp, count]) => {
+                  const active = selectedLessonTopic === tp;
+                  return (
+                    <TouchableOpacity
+                      key={tp}
+                      onPress={() => applySort(sortMode, tp)}
+                      style={{
+                        paddingHorizontal: 9,
+                        paddingVertical: 4,
+                        borderRadius: 6,
+                        borderWidth: 1,
+                        borderColor: active ? colors.emerald : colors.border,
+                        backgroundColor: active ? (isDark ? "#064E3B" : "#ECFDF5") : colors.surface,
+                      }}
+                    >
+                      <Text style={{ fontSize: 11, fontWeight: "600", color: active ? colors.emerald : colors.textMuted }}>
+                        {tp} ({count})
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            )}
           </View>
         )}
 
