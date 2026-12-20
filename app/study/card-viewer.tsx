@@ -29,6 +29,7 @@ import Animated, {
   interpolate,
 } from "react-native-reanimated";
 import { parseWord } from "../../src/utils/wordParser";
+import { copyTextToClipboard } from "../../src/utils/clipboard";
 import StrokeOrderPractice from "../../components/StrokeOrderPractice";
 import WordAnalysisModal from "../../components/WordAnalysisModal";
 import masterData from "@/assets/data/vocab_master.json";
@@ -70,6 +71,10 @@ export default function CardViewer() {
   const [priorityTopics, setPriorityTopics] = useState<string[]>([]);
   const [selectedFilterTopic, setSelectedFilterTopic] = useState<string>("all");
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [originalWords, setOriginalWords] = useState<any[]>([]);
+  const [sortCopyVisible, setSortCopyVisible] = useState(false);
+  const [sortMode, setSortMode] = useState<"default" | "newest" | "pinyin" | "length" | "random">("default");
+  const [selectedCopySet, setSelectedCopySet] = useState<Record<string, boolean>>({});
 
   // 🌟 Toàn bộ kho từ vựng (1141 từ Master TOCFL + từ các bài học server)
   const [allVocabWords, setAllVocabWords] = useState<VocabBankItem[]>(() => {
@@ -220,7 +225,10 @@ export default function CardViewer() {
         .then((listRes) => {
           if (listRes.data.success) {
             const list = listRes.data.data.find((l: any) => l._id === topicId);
-            if (list && list.words) setWords(list.words);
+            if (list && list.words) {
+              setWords(list.words);
+              setOriginalWords(list.words);
+            }
           }
           setLoading(false);
         })
@@ -248,6 +256,52 @@ export default function CardViewer() {
   const showToast = (msg: string) => {
     setToastMsg(msg);
     setTimeout(() => setToastMsg(null), 2500);
+  };
+
+  const applySort = (mode: "default" | "newest" | "pinyin" | "length" | "random") => {
+    const source = originalWords.length > 0 ? [...originalWords] : [...words];
+    let sorted = source;
+    if (mode === "newest") {
+      sorted = [...source].reverse();
+    } else if (mode === "pinyin") {
+      sorted = [...source].sort((a, b) => {
+        const pa = parseWord(a.term || a.word || "", a.def || a.meaning || "");
+        const pb = parseWord(b.term || b.word || "", b.def || b.meaning || "");
+        return (pa.pinyin || pa.word).localeCompare(pb.pinyin || pb.word);
+      });
+    } else if (mode === "length") {
+      sorted = [...source].sort((a, b) => {
+        const wa = parseWord(a.term || a.word || "", a.def || a.meaning || "").word;
+        const wb = parseWord(b.term || b.word || "", b.def || b.meaning || "").word;
+        return wa.length - wb.length;
+      });
+    } else if (mode === "random") {
+      sorted = [...source].sort(() => Math.random() - 0.5);
+    }
+    setSortMode(mode);
+    setWords(sorted);
+    setIndex(0);
+    rotate.value = 0;
+  };
+
+  const handleCopyHanzi = async (onlySelected: boolean) => {
+    const list = words
+      .map((item, idx) => {
+        const p = parseWord(item.term || item.word || "", item.def || item.meaning || "");
+        const key = `${p.word}_${idx}`;
+        return { word: p.word, key };
+      })
+      .filter((x) => x.word && (!onlySelected || selectedCopySet[x.key]));
+
+    if (list.length === 0) {
+      showToast(onlySelected ? "Chưa chọn từ nào để copy" : "Không có Hán tự để copy");
+      return;
+    }
+    const ok = await copyTextToClipboard(list.map((x) => x.word).join("\n"));
+    if (ok) {
+      showToast(`Đã copy ${list.length} Hán tự`);
+      setSortCopyVisible(false);
+    }
   };
 
   const handleFilterTopic = (t: string) => {
@@ -416,6 +470,19 @@ export default function CardViewer() {
 
           <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
             <PinyinCheckbox compact />
+            <Pressable
+              style={({ pressed }) => [
+                styles.btnIconHeader,
+                {
+                  backgroundColor: colors.surface,
+                  borderColor: colors.border,
+                  transform: [{ scale: pressed ? 0.95 : 1 }],
+                },
+              ]}
+              onPress={() => setSortCopyVisible(true)}
+            >
+              <Feather name="list" size={18} color={colors.text} />
+            </Pressable>
             <Pressable
               style={({ pressed }) => [
                 styles.btnIconHeader,
@@ -1318,6 +1385,173 @@ export default function CardViewer() {
           </View>
         </ScrollView>
       )}
+      {/* 📋 MODAL SORT & COPY HÁN TỰ TRONG BÀI */}
+      <Modal
+        visible={sortCopyVisible}
+        animationType="slide"
+        transparent={false}
+        onRequestClose={() => setSortCopyVisible(false)}
+      >
+        <SafeAreaView style={[styles.modalSafeArea, { backgroundColor: colors.background }]}>
+          <View style={[styles.modalHeader, { backgroundColor: colors.surface, borderBottomColor: colors.border }]}>
+            <Text style={{ fontSize: 16, fontWeight: "700", color: colors.text, flex: 1 }}>
+              Sắp xếp & Copy Hán tự ({words.length})
+            </Text>
+            <TouchableOpacity onPress={() => setSortCopyVisible(false)} style={{ padding: 6 }}>
+              <Feather name="x" size={22} color={colors.text} />
+            </TouchableOpacity>
+          </View>
+
+          <View style={{ padding: 14, borderBottomWidth: 1, borderBottomColor: colors.border, gap: 10, backgroundColor: colors.surface }}>
+            <Text style={{ fontSize: 12, fontWeight: "600", color: colors.textMuted }}>
+              Sắp xếp thứ tự từ trong bài
+            </Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
+              {[
+                { id: "default", label: "Mặc định" },
+                { id: "newest", label: "Mới nhất" },
+                { id: "pinyin", label: "Pinyin A-Z" },
+                { id: "length", label: "Ngắn → Dài" },
+                { id: "random", label: "Ngẫu nhiên" },
+              ].map((opt) => {
+                const active = sortMode === opt.id;
+                return (
+                  <TouchableOpacity
+                    key={opt.id}
+                    onPress={() => applySort(opt.id as any)}
+                    style={{
+                      paddingHorizontal: 12,
+                      paddingVertical: 7,
+                      borderRadius: 8,
+                      borderWidth: 1,
+                      borderColor: active ? colors.indigo : colors.border,
+                      backgroundColor: active ? colors.indigo : colors.background,
+                    }}
+                  >
+                    <Text style={{ fontSize: 13, fontWeight: "600", color: active ? "#FFF" : colors.text }}>
+                      {opt.label}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </ScrollView>
+
+            <View style={{ flexDirection: "row", gap: 8, marginTop: 4 }}>
+              <TouchableOpacity
+                onPress={() => handleCopyHanzi(false)}
+                style={{
+                  flex: 1,
+                  flexDirection: "row",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  gap: 6,
+                  paddingVertical: 10,
+                  borderRadius: 8,
+                  backgroundColor: colors.indigo,
+                }}
+              >
+                <Feather name="copy" size={15} color="#FFF" />
+                <Text style={{ color: "#FFF", fontWeight: "600", fontSize: 13 }}>
+                  Copy tất cả ({words.length})
+                </Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                onPress={() => handleCopyHanzi(true)}
+                style={{
+                  flex: 1,
+                  flexDirection: "row",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  gap: 6,
+                  paddingVertical: 10,
+                  borderRadius: 8,
+                  borderWidth: 1,
+                  borderColor: colors.border,
+                  backgroundColor: colors.background,
+                }}
+              >
+                <Feather name="check-square" size={15} color={colors.text} />
+                <Text style={{ color: colors.text, fontWeight: "600", fontSize: 13 }}>
+                  Copy đã chọn ({Object.values(selectedCopySet).filter(Boolean).length})
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+
+          <View style={{ flexDirection: "row", justifyContent: "space-between", paddingHorizontal: 14, paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: colors.border }}>
+            <Text style={{ fontSize: 12, color: colors.textMuted }}>Tích chọn từng từ nếu chỉ muốn copy một số từ</Text>
+            <TouchableOpacity
+              onPress={() => {
+                const selectedCount = Object.values(selectedCopySet).filter(Boolean).length;
+                if (selectedCount > 0) {
+                  setSelectedCopySet({});
+                } else {
+                  const next: Record<string, boolean> = {};
+                  words.forEach((item, idx) => {
+                    const p = parseWord(item.term || item.word || "", item.def || item.meaning || "");
+                    if (p.word) next[`${p.word}_${idx}`] = true;
+                  });
+                  setSelectedCopySet(next);
+                }
+              }}
+            >
+              <Text style={{ fontSize: 12, fontWeight: "600", color: colors.indigo }}>
+                {Object.values(selectedCopySet).filter(Boolean).length > 0 ? "Bỏ chọn" : "Chọn tất cả"}
+              </Text>
+            </TouchableOpacity>
+          </View>
+
+          <ScrollView contentContainerStyle={{ padding: 12, gap: 6 }}>
+            {words.map((item, idx) => {
+              const p = parseWord(item.term || item.word || "", item.def || item.meaning || "");
+              const key = `${p.word}_${idx}`;
+              const checked = Boolean(selectedCopySet[key]);
+              return (
+                <TouchableOpacity
+                  key={key}
+                  onPress={() =>
+                    setSelectedCopySet((prev) => ({ ...prev, [key]: !prev[key] }))
+                  }
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 10,
+                    padding: 10,
+                    borderRadius: 8,
+                    borderWidth: 1,
+                    borderColor: checked ? colors.indigo : colors.border,
+                    backgroundColor: colors.surface,
+                  }}
+                >
+                  <MaterialIcons
+                    name={checked ? "check-box" : "check-box-outline-blank"}
+                    size={20}
+                    color={checked ? colors.indigo : colors.textMuted}
+                  />
+                  <Text style={{ fontSize: 18, fontWeight: "700", color: colors.text, minWidth: 68 }}>
+                    {p.word}
+                  </Text>
+                  <View style={{ flex: 1 }}>
+                    {p.pinyin ? (
+                      <Text style={{ fontSize: 12, color: colors.textMuted }} numberOfLines={1}>
+                        {p.pinyin}
+                      </Text>
+                    ) : null}
+                    <Text style={{ fontSize: 13, color: colors.text }} numberOfLines={1}>
+                      {p.meaning}
+                    </Text>
+                  </View>
+                  <TouchableOpacity onPress={() => speak(p.word)} style={{ padding: 6 }}>
+                    <Feather name="volume-2" size={16} color={colors.textMuted} />
+                  </TouchableOpacity>
+                </TouchableOpacity>
+              );
+            })}
+          </ScrollView>
+        </SafeAreaView>
+      </Modal>
+
       {/* 🧭 MODAL KHÁM PHÁ CÁCH VIẾT VÀ CÁC TỪ LIÊN QUAN (EXPLORE VOCAB MODAL) */}
       <Modal
         visible={exploreStack.length > 0}

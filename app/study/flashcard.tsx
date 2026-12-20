@@ -297,7 +297,18 @@ export default function TopicListScreen() {
                   </TouchableOpacity>
 
                   {/* Actions */}
-                  <View style={styles.actionRow}>
+                  <View style={[styles.actionRow, { borderTopColor: colors.border }]}>
+                    <TouchableOpacity
+                      style={[styles.actionBtn, { backgroundColor: isDark ? colors.surfaceAlt : "#EEF2FF" }]}
+                      onPress={() =>
+                        router.push({
+                          pathname: "/study/wallpaper-words" as any,
+                          params: { topicId: item._id },
+                        })
+                      }
+                    >
+                      <MaterialIcons name="wallpaper" size={17} color={accentColor} />
+                    </TouchableOpacity>
                     <TouchableOpacity
                       style={[styles.actionBtn, { backgroundColor: isDark ? colors.surfaceAlt : "#F1F5F9" }]}
                       onPress={() => router.push({ pathname: "/luyen-tap/typing", params: { topicId: item._id } })}
@@ -399,24 +410,31 @@ const styles = StyleSheet.create({
   // TOPIC CARD
   topicCard: {
     borderRadius: 18, borderWidth: 1,
-    flexDirection: "row", alignItems: "center",
-    marginBottom: 10, paddingRight: 10,
+    flexDirection: "column",
+    marginBottom: 10,
     overflow: "hidden",
     ...Platform.select({
       ios: { shadowColor: "#000", shadowOffset: { width: 0, height: 3 }, shadowOpacity: 0.03, shadowRadius: 8 },
       android: { elevation: 2 },
     }),
   },
-  cardMain: { flex: 1, flexDirection: "row", alignItems: "center", padding: 14 },
+  cardMain: { flexDirection: "row", alignItems: "center", paddingHorizontal: 14, paddingTop: 14, paddingBottom: 10 },
   iconCircle: {
     width: 46, height: 46, borderRadius: 23,
     justifyContent: "center", alignItems: "center", marginRight: 12,
   },
   topicTitle: { fontSize: 15, fontWeight: "700" },
   wordCount: { fontSize: 12, marginTop: 3, fontWeight: "500" },
-  actionRow: { flexDirection: "row", gap: 6, paddingRight: 4 },
+  actionRow: {
+    flexDirection: "row",
+    justifyContent: "flex-end",
+    gap: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
   actionBtn: {
-    width: 32, height: 32, borderRadius: 9,
+    width: 34, height: 34, borderRadius: 10,
     justifyContent: "center", alignItems: "center",
   },
 

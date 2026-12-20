@@ -56,6 +56,9 @@ export default function RootLayout() {
                 <Stack.Screen name="study/add-kanji" />
                 <Stack.Screen name="study/add-grammar" />
                 <Stack.Screen name="study/grammar-viewer" />
+                <Stack.Screen name="study/wallpaper-words" />
+                <Stack.Screen name="study/quick-practice" />
+                <Stack.Screen name="study/master-dictionary" />
 
                 {/* Luyện tập & Mini Games */}
                 <Stack.Screen name="luyen-tap/typing" />
