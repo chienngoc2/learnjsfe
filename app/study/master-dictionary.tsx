@@ -24,8 +24,12 @@ import masterData from "@/assets/data/vocab_master.json";
 interface DictEntry {
   id: string;
   word: string;
+  usageNum?: number;
+  usageTotal?: number;
   pinyin: string;
   meaning: string;
+  exampleCn: string;
+  exampleVn: string;
   tocfl: string;
   topic: string;
   pos?: string;
@@ -80,10 +84,7 @@ function ColumnResizeHandle({
   return (
     <View
       {...panResponder.panHandlers}
-      style={[
-        styles.resizeHandle,
-        { borderRightColor: borderColor },
-      ]}
+      style={[styles.resizeHandle, { borderRightColor: borderColor }]}
     />
   );
 }
@@ -103,19 +104,18 @@ export default function MasterDictionaryScreen() {
   const [notice, setNotice] = useState<string | null>(null);
   const [topicsExpanded, setTopicsExpanded] = useState(true);
 
-  // Tùy chỉnh thu phóng & độ rộng cột (kéo thả như Excel)
   const [zoom, setZoom] = useState(1.0);
   const [colWidths, setColWidths] = useState({
-    word: 98,
-    pinyin: 120,
-    meaning: 205,
-    meta: 145,
+    word: 102,
+    pinyin: 112,
+    meaning: 165,
+    example: 250,
   });
 
   const resizeCol = useCallback((col: keyof typeof colWidths, delta: number) => {
     setColWidths((prev) => ({
       ...prev,
-      [col]: Math.max(64, Math.min(380, Math.round(prev[col] + delta))),
+      [col]: Math.max(64, Math.min(440, Math.round(prev[col] + delta))),
     }));
   }, []);
 
@@ -123,6 +123,15 @@ export default function MasterDictionaryScreen() {
     setNotice(msg);
     setTimeout(() => setNotice(null), 2200);
   };
+
+  const masterLookupMap = useMemo(() => {
+    const map = new Map<string, any>();
+    for (const w of (masterData as any)?.words || []) {
+      const k = String(w.word || "").trim().toLowerCase();
+      if (k && !map.has(k)) map.set(k, w);
+    }
+    return map;
+  }, []);
 
   const fetchUserWords = useCallback(async () => {
     setLoadingUser(true);
@@ -137,15 +146,32 @@ export default function MasterDictionaryScreen() {
           for (const w of rawWords) {
             const p = parseWord(w.term || w.word || "", w.def || w.meaning || "");
             if (!p.word) continue;
-            built.push({
-              id: `user_${list._id}_${idx}`,
-              word: p.word,
-              pinyin: p.pinyin || p.reading || "",
-              meaning: p.meaning || "",
-              tocfl: inferTocfl(p.jlpt || p.level, lessonTitle),
-              topic: inferTopicFromMeaning(p.meaning || lessonTitle),
-              isUserAdded: true,
-              orderIndex: idx++,
+            const tocfl = inferTocfl(p.jlpt || p.level, lessonTitle);
+            const topic = inferTopicFromMeaning(p.meaning || lessonTitle);
+            const dbExamples = Array.isArray(p.examples) ? p.examples.filter((ex) => ex?.cn && ex?.vn) : [];
+            const fallbackMaster = masterLookupMap.get(p.word.toLowerCase());
+            const usages =
+              dbExamples.length > 0
+                ? dbExamples.map((ex) => ({ meaning: p.meaning || "", cn: ex.cn || "", vn: ex.vn || "" }))
+                : Array.isArray(fallbackMaster?.usages) && fallbackMaster.usages.length > 0
+                ? fallbackMaster.usages
+                : [{ meaning: p.meaning || "", cn: "", vn: "" }];
+
+            usages.forEach((u: any, uIdx: number) => {
+              built.push({
+                id: `user_${list._id}_${idx}_${uIdx}`,
+                word: p.word,
+                usageNum: usages.length > 1 ? uIdx + 1 : undefined,
+                usageTotal: usages.length > 1 ? usages.length : undefined,
+                pinyin: p.pinyin || p.reading || "",
+                meaning: String(u.meaning || p.meaning || "").trim(),
+                exampleCn: String(u.cn || "").trim(),
+                exampleVn: String(u.vn || "").trim(),
+                tocfl,
+                topic,
+                isUserAdded: true,
+                orderIndex: idx++,
+              });
             });
           }
         }
@@ -156,7 +182,7 @@ export default function MasterDictionaryScreen() {
     } finally {
       setLoadingUser(false);
     }
-  }, []);
+  }, [masterLookupMap]);
 
   useFocusEffect(
     useCallback(() => {
@@ -166,35 +192,47 @@ export default function MasterDictionaryScreen() {
 
   const masterEntries: DictEntry[] = useMemo(() => {
     const raw = (masterData as any)?.words || [];
-    return raw
-      .map((w: any, idx: number) => {
-        const meaning = String(w.meaning || "").trim();
-        return {
-          id: `master_${idx}`,
-          word: String(w.word || "").trim(),
+    const built: DictEntry[] = [];
+    let order = 100000;
+    raw.forEach((w: any, idx: number) => {
+      const word = String(w.word || "").trim();
+      if (!word) return;
+      const baseMeaning = String(w.meaning || "").trim();
+      const tocfl = inferTocfl(w.level);
+      const topic = String(w.topic || "").trim() || inferTopicFromMeaning(baseMeaning);
+      const pos = String(w.pos || "").trim();
+      const usages =
+        Array.isArray(w.usages) && w.usages.length > 0
+          ? w.usages
+          : [{ meaning: baseMeaning, cn: "", vn: "" }];
+
+      usages.forEach((u: any, uIdx: number) => {
+        built.push({
+          id: `master_${idx}_${uIdx}`,
+          word,
+          usageNum: usages.length > 1 ? uIdx + 1 : undefined,
+          usageTotal: usages.length > 1 ? usages.length : undefined,
           pinyin: String(w.pinyin || "").trim(),
-          meaning,
-          tocfl: inferTocfl(w.level),
-          topic: String(w.topic || "").trim() || inferTopicFromMeaning(meaning),
-          pos: String(w.pos || "").trim(),
+          meaning: String(u.meaning || baseMeaning).trim(),
+          exampleCn: String(u.cn || "").trim(),
+          exampleVn: String(u.vn || "").trim(),
+          tocfl,
+          topic,
+          pos,
           isUserAdded: false,
-          orderIndex: 100000 + idx,
-        };
-      })
-      .filter((e: DictEntry) => e.word);
+          orderIndex: order++,
+        });
+      });
+    });
+    return built;
   }, []);
 
   const allEntries = useMemo(() => {
-    const seen = new Set<string>();
-    const merged: DictEntry[] = [];
-    for (const item of [...userEntries, ...masterEntries]) {
-      const key = item.word.toLowerCase();
-      if (!seen.has(key)) {
-        seen.add(key);
-        merged.push(item);
-      }
-    }
-    return merged;
+    const userWordSet = new Set(userEntries.map((u) => u.word.toLowerCase()));
+    return [
+      ...userEntries,
+      ...masterEntries.filter((m) => !userWordSet.has(m.word.toLowerCase())),
+    ];
   }, [userEntries, masterEntries]);
 
   const tocflOptions = useMemo(() => {
@@ -226,7 +264,8 @@ export default function MasterDictionaryScreen() {
         e.word.toLowerCase().includes(q) ||
         e.pinyin.toLowerCase().includes(q) ||
         e.meaning.toLowerCase().includes(q) ||
-        e.topic.toLowerCase().includes(q)
+        e.exampleCn.toLowerCase().includes(q) ||
+        e.exampleVn.toLowerCase().includes(q)
       );
     });
 
@@ -239,7 +278,10 @@ export default function MasterDictionaryScreen() {
       });
     }
     if (sortBy === "pinyin") {
-      return [...list].sort((a, b) => (a.pinyin || a.word).localeCompare(b.pinyin || b.word));
+      return [...list].sort((a, b) => {
+        const cmp = (a.pinyin || a.word).localeCompare(b.pinyin || b.word);
+        return cmp !== 0 ? cmp : a.orderIndex - b.orderIndex;
+      });
     }
     return list;
   }, [allEntries, selectedTocfl, selectedTopic, search, sortBy]);
@@ -264,13 +306,14 @@ export default function MasterDictionaryScreen() {
       selectedCount > 0
         ? filteredEntries.filter((e) => selectedSet[e.id])
         : filteredEntries;
-    if (targets.length === 0) {
+    const uniqueWords = Array.from(new Set(targets.map((t) => t.word).filter(Boolean)));
+    if (uniqueWords.length === 0) {
       showNotice("Không có từ nào để copy");
       return;
     }
-    const ok = await copyTextToClipboard(targets.map((t) => t.word).join("\n"));
+    const ok = await copyTextToClipboard(uniqueWords.join("\n"));
     if (ok) {
-      showNotice(`Đã copy ${targets.length} Hán tự`);
+      showNotice(`Đã copy ${uniqueWords.length} Hán tự`);
     }
   };
 
@@ -290,9 +333,9 @@ export default function MasterDictionaryScreen() {
   const wWord = Math.round(colWidths.word * zoom);
   const wPinyin = Math.round(colWidths.pinyin * zoom);
   const wMeaning = Math.round(colWidths.meaning * zoom);
-  const wMeta = Math.round(colWidths.meta * zoom);
+  const wExample = Math.round(colWidths.example * zoom);
   const wSpeak = Math.round(46 * zoom);
-  const totalTableWidth = wCheck + wIdx + wWord + wPinyin + wMeaning + wMeta + wSpeak;
+  const totalTableWidth = wCheck + wIdx + wWord + wPinyin + wMeaning + wExample + wSpeak;
 
   const renderRow = ({ item, index }: { item: DictEntry; index: number }) => {
     const checked = Boolean(selectedSet[item.id]);
@@ -301,7 +344,7 @@ export default function MasterDictionaryScreen() {
         style={[
           styles.row,
           {
-            minHeight: Math.round(38 * zoom),
+            minHeight: Math.round(42 * zoom),
             backgroundColor: index % 2 === 0 ? rowEvenBg : rowOddBg,
             borderBottomColor: gridBorder,
           },
@@ -350,6 +393,7 @@ export default function MasterDictionaryScreen() {
             numberOfLines={1}
           >
             {item.word}
+            {item.usageNum ? ` (${item.usageNum})` : ""}
           </Text>
         </TouchableOpacity>
 
@@ -367,24 +411,35 @@ export default function MasterDictionaryScreen() {
             style={{ fontSize: Math.round(12 * zoom), color: colors.text }}
             numberOfLines={2}
           >
+            {item.usageNum ? `${item.usageNum}. ` : ""}
             {item.meaning || "—"}
           </Text>
         </View>
 
-        <View style={[styles.cell, { width: wMeta, borderRightColor: gridBorder }]}>
-          <Text
-            style={{ fontSize: Math.round(11 * zoom), fontWeight: "600", color: colors.blue }}
-            numberOfLines={1}
-          >
-            {item.tocfl}{item.pos ? ` · ${item.pos}` : ""}
-          </Text>
-          <Text
-            style={{ fontSize: Math.round(10 * zoom), color: colors.textMuted }}
-            numberOfLines={1}
-          >
-            {item.topic}
-          </Text>
-        </View>
+        <TouchableOpacity
+          activeOpacity={0.7}
+          onPress={() => item.exampleCn && speak(item.exampleCn)}
+          style={[styles.cell, { width: wExample, borderRightColor: gridBorder }]}
+        >
+          {item.exampleCn ? (
+            <>
+              <Text
+                style={{ fontSize: Math.round(12.5 * zoom), fontWeight: "600", color: colors.text }}
+                numberOfLines={2}
+              >
+                {item.exampleCn}
+              </Text>
+              <Text
+                style={{ fontSize: Math.round(11 * zoom), color: colors.textMuted, marginTop: 1 }}
+                numberOfLines={2}
+              >
+                {item.exampleVn}
+              </Text>
+            </>
+          ) : (
+            <Text style={{ fontSize: Math.round(11 * zoom), color: colors.textMuted }}>—</Text>
+          )}
+        </TouchableOpacity>
 
         <TouchableOpacity
           onPress={() => speak(item.word)}
@@ -417,12 +472,11 @@ export default function MasterDictionaryScreen() {
         <View style={{ flex: 1 }}>
           <Text style={[styles.title, { color: colors.text }]}>Từ điển tổng</Text>
           <Text style={[styles.sub, { color: colors.textMuted }]}>
-            {filteredEntries.length} / {allEntries.length} từ
+            {filteredEntries.length} dòng ({allEntries.length} mục)
             {loadingUser ? " · Đang đồng bộ..." : ""}
           </Text>
         </View>
 
-        {/* Zoom - / + */}
         <View style={[styles.zoomBox, { borderColor: colors.border, backgroundColor: colors.background }]}>
           <TouchableOpacity
             onPress={() => setZoom((z) => Math.max(0.75, +(z - 0.1).toFixed(2)))}
@@ -457,7 +511,7 @@ export default function MasterDictionaryScreen() {
         >
           <MaterialIcons name="content-copy" size={14} color="#FFF" />
           <Text style={styles.copyBtnText}>
-            {selectedCount > 0 ? `Copy (${selectedCount})` : `Copy (${filteredEntries.length})`}
+            {selectedCount > 0 ? `Copy (${selectedCount})` : `Copy`}
           </Text>
         </TouchableOpacity>
       </View>
@@ -468,14 +522,14 @@ export default function MasterDictionaryScreen() {
         </View>
       ) : null}
 
-      {/* Wrapped Filters (không bị tràn hay kẹt kéo ngang) */}
+      {/* Wrapped Filters */}
       <View style={[styles.filterBox, { backgroundColor: colors.surface, borderBottomColor: colors.border }]}>
         <View style={[styles.searchRow, { borderColor: colors.border, backgroundColor: colors.background }]}>
           <MaterialIcons name="search" size={17} color={colors.textMuted} />
           <TextInput
             value={search}
             onChangeText={setSearch}
-            placeholder="Tìm Hán tự, Pinyin, nghĩa..."
+            placeholder="Tìm Hán tự, Pinyin, nghĩa hoặc ví dụ..."
             placeholderTextColor={colors.textMuted}
             style={[styles.searchInput, { color: colors.text }]}
           />
@@ -486,7 +540,6 @@ export default function MasterDictionaryScreen() {
           ) : null}
         </View>
 
-        {/* TOCFL + Sort (wrapped) */}
         <View style={styles.wrapRow}>
           {tocflOptions.map((lv) => {
             const active = selectedTocfl === lv;
@@ -538,7 +591,6 @@ export default function MasterDictionaryScreen() {
           </TouchableOpacity>
         </View>
 
-        {/* Wrapped Topic Chips */}
         {topicsExpanded ? (
           <View style={styles.wrapRow}>
             {topicOptions.map((tp) => {
@@ -570,7 +622,7 @@ export default function MasterDictionaryScreen() {
         ) : null}
       </View>
 
-      {/* Excel-style Grid (kéo cạnh cột để chỉnh to nhỏ) */}
+      {/* Excel-style Grid */}
       <ScrollView horizontal showsHorizontalScrollIndicator>
         <View style={{ minWidth: totalTableWidth, flex: 1 }}>
           <View
@@ -621,11 +673,11 @@ export default function MasterDictionaryScreen() {
               <ColumnResizeHandle onDelta={(dx) => resizeCol("meaning", dx)} borderColor={gridBorder} />
             </View>
 
-            <View style={[styles.cell, styles.headerCellRel, { width: wMeta, borderRightWidth: 0 }]}>
+            <View style={[styles.cell, styles.headerCellRel, { width: wExample, borderRightWidth: 0 }]}>
               <Text style={[styles.thText, { fontSize: Math.round(12 * zoom), color: colors.text }]} numberOfLines={1}>
-                TOCFL / Chủ đề
+                Ví dụ (Trung · Việt)
               </Text>
-              <ColumnResizeHandle onDelta={(dx) => resizeCol("meta", dx)} borderColor={gridBorder} />
+              <ColumnResizeHandle onDelta={(dx) => resizeCol("example", dx)} borderColor={gridBorder} />
             </View>
 
             <View style={[styles.cell, { width: wSpeak, alignItems: "center", borderRightWidth: 0, paddingHorizontal: 0 }]}>
