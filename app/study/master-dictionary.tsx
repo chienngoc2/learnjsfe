@@ -34,6 +34,7 @@ interface DictEntry {
   topic: string;
   pos?: string;
   isUserAdded: boolean;
+  newestRank: number;
   orderIndex: number;
 }
 
@@ -139,6 +140,7 @@ export default function MasterDictionaryScreen() {
       const res = await api.get("/api/vocab/lists");
       if (res.data?.success && Array.isArray(res.data.data)) {
         const built: DictEntry[] = [];
+        const seenUserWords = new Set<string>();
         let idx = 0;
         for (const list of res.data.data) {
           const lessonTitle = String(list.title || "Bài học").trim();
@@ -146,10 +148,14 @@ export default function MasterDictionaryScreen() {
           for (const w of rawWords) {
             const p = parseWord(w.term || w.word || "", w.def || w.meaning || "");
             if (!p.word) continue;
+            const wordKey = p.word.toLowerCase();
+            if (seenUserWords.has(wordKey)) continue;
+            seenUserWords.add(wordKey);
+
             const tocfl = inferTocfl(p.jlpt || p.level, lessonTitle);
             const topic = inferTopicFromMeaning(p.meaning || lessonTitle);
             const dbExamples = Array.isArray(p.examples) ? p.examples.filter((ex) => ex?.cn && ex?.vn) : [];
-            const fallbackMaster = masterLookupMap.get(p.word.toLowerCase());
+            const fallbackMaster = masterLookupMap.get(wordKey);
             const usages =
               dbExamples.length > 0
                 ? dbExamples.map((ex) => ({ meaning: p.meaning || "", cn: ex.cn || "", vn: ex.vn || "" }))
@@ -157,9 +163,10 @@ export default function MasterDictionaryScreen() {
                 ? fallbackMaster.usages
                 : [{ meaning: p.meaning || "", cn: "", vn: "" }];
 
+            const wordOrderBase = idx++;
             usages.forEach((u: any, uIdx: number) => {
               built.push({
-                id: `user_${list._id}_${idx}_${uIdx}`,
+                id: `user_${list._id}_${wordOrderBase}_${uIdx}`,
                 word: p.word,
                 usageNum: usages.length > 1 ? uIdx + 1 : undefined,
                 usageTotal: usages.length > 1 ? usages.length : undefined,
@@ -170,7 +177,8 @@ export default function MasterDictionaryScreen() {
                 tocfl,
                 topic,
                 isUserAdded: true,
-                orderIndex: idx++,
+                newestRank: wordOrderBase,
+                orderIndex: wordOrderBase * 10 + uIdx,
               });
             });
           }
@@ -192,6 +200,7 @@ export default function MasterDictionaryScreen() {
 
   const masterEntries: DictEntry[] = useMemo(() => {
     const raw = (masterData as any)?.words || [];
+    const totalRaw = raw.length;
     const built: DictEntry[] = [];
     let order = 100000;
     raw.forEach((w: any, idx: number) => {
@@ -206,6 +215,8 @@ export default function MasterDictionaryScreen() {
           ? w.usages
           : [{ meaning: baseMeaning, cn: "", vn: "" }];
 
+      // Các từ mới thêm ở cuối vocab_master.json có newestRank nhỏ hơn (đứng trước khi sort "Mới nhất")
+      const newestRank = 100000 + (totalRaw - idx);
       usages.forEach((u: any, uIdx: number) => {
         built.push({
           id: `master_${idx}_${uIdx}`,
@@ -220,6 +231,7 @@ export default function MasterDictionaryScreen() {
           topic,
           pos,
           isUserAdded: false,
+          newestRank,
           orderIndex: order++,
         });
       });
@@ -281,6 +293,12 @@ export default function MasterDictionaryScreen() {
       return [...list].sort((a, b) => {
         const cmp = (a.pinyin || a.word).localeCompare(b.pinyin || b.word);
         return cmp !== 0 ? cmp : a.orderIndex - b.orderIndex;
+      });
+    }
+    if (sortBy === "newest") {
+      return [...list].sort((a, b) => {
+        if (a.newestRank !== b.newestRank) return a.newestRank - b.newestRank;
+        return a.orderIndex - b.orderIndex;
       });
     }
     return list;
