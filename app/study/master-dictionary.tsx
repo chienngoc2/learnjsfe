@@ -100,7 +100,7 @@ export default function MasterDictionaryScreen() {
   const [search, setSearch] = useState("");
   const [selectedTocfl, setSelectedTocfl] = useState<string>("Tất cả");
   const [selectedTopic, setSelectedTopic] = useState<string>("Tất cả");
-  const [sortBy, setSortBy] = useState<"newest" | "tocfl" | "pinyin">("tocfl");
+  const [sortBy, setSortBy] = useState<"newest" | "tocfl" | "pinyin">("newest");
   const [selectedSet, setSelectedSet] = useState<Record<string, boolean>>({});
   const [notice, setNotice] = useState<string | null>(null);
   const [topicsExpanded, setTopicsExpanded] = useState(true);
@@ -139,10 +139,18 @@ export default function MasterDictionaryScreen() {
     try {
       const res = await api.get("/api/vocab/lists");
       if (res.data?.success && Array.isArray(res.data.data)) {
+        const sortedLists = [...res.data.data].sort((a: any, b: any) => {
+          const isTransA = /đọc dịch|dịch|phân tích/i.test(String(a.title || ""));
+          const isTransB = /đọc dịch|dịch|phân tích/i.test(String(b.title || ""));
+          if (isTransA !== isTransB) return isTransA ? -1 : 1;
+          const timeA = new Date(a.updatedAt || a.createdAt || 0).getTime();
+          const timeB = new Date(b.updatedAt || b.createdAt || 0).getTime();
+          return timeB - timeA;
+        });
         const built: DictEntry[] = [];
         const seenUserWords = new Set<string>();
         let idx = 0;
-        for (const list of res.data.data) {
+        for (const list of sortedLists) {
           const lessonTitle = String(list.title || "Bài học").trim();
           const rawWords = Array.isArray(list.words) ? [...list.words].reverse() : [];
           for (const w of rawWords) {
