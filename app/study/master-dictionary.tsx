@@ -19,6 +19,7 @@ import { useTheme } from "@/src/context/ThemeContext";
 import { parseWord } from "../../src/utils/wordParser";
 import { copyTextToClipboard } from "../../src/utils/clipboard";
 import { inferTopicFromMeaning } from "../../src/utils/topicClassifier";
+import { MEASURE_WORDS } from "../../src/data/measureWords";
 import masterData from "@/assets/data/vocab_master.json";
 
 interface DictEntry {
@@ -95,6 +96,7 @@ export default function MasterDictionaryScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
 
+  const [activeTab, setActiveTab] = useState<"all" | "measure">("all");
   const [userEntries, setUserEntries] = useState<DictEntry[]>([]);
   const [loadingUser, setLoadingUser] = useState(true);
   const [search, setSearch] = useState("");
@@ -247,13 +249,31 @@ export default function MasterDictionaryScreen() {
     return built;
   }, []);
 
+  const measureEntries: DictEntry[] = useMemo(() => {
+    return MEASURE_WORDS.map((m, idx) => ({
+      id: `mw_${idx}`,
+      word: m.word,
+      pinyin: m.pinyin,
+      meaning: m.meaning,
+      exampleCn: m.exampleCn,
+      exampleVn: m.exampleVn,
+      tocfl: m.tocfl,
+      topic: "Lượng từ",
+      pos: "M",
+      isUserAdded: false,
+      newestRank: idx,
+      orderIndex: idx,
+    }));
+  }, []);
+
   const allEntries = useMemo(() => {
+    if (activeTab === "measure") return measureEntries;
     const userWordSet = new Set(userEntries.map((u) => u.word.toLowerCase()));
     return [
       ...userEntries,
       ...masterEntries.filter((m) => !userWordSet.has(m.word.toLowerCase())),
     ];
-  }, [userEntries, masterEntries]);
+  }, [activeTab, measureEntries, userEntries, masterEntries]);
 
   const tocflOptions = useMemo(() => {
     const present = new Set(allEntries.map((e) => e.tocfl));
@@ -548,6 +568,34 @@ export default function MasterDictionaryScreen() {
         </View>
       ) : null}
 
+      {/* Tabs: Từ điển tổng | Lượng từ */}
+      <View style={[styles.tabBar, { backgroundColor: colors.surface, borderBottomColor: colors.border }]}>
+        {[
+          { id: "all" as const, label: "Từ điển tổng" },
+          { id: "measure" as const, label: `Lượng từ (${MEASURE_WORDS.length})` },
+        ].map((t) => {
+          const active = activeTab === t.id;
+          return (
+            <TouchableOpacity
+              key={t.id}
+              onPress={() => {
+                setActiveTab(t.id);
+                setSelectedTopic("Tất cả");
+                setSelectedSet({});
+              }}
+              style={[
+                styles.tabItem,
+                active && { borderBottomColor: colors.blue, borderBottomWidth: 2 },
+              ]}
+            >
+              <Text style={[styles.tabText, { color: active ? colors.blue : colors.textMuted }]}>
+                {t.label}
+              </Text>
+            </TouchableOpacity>
+          );
+        })}
+      </View>
+
       {/* Wrapped Filters */}
       <View style={[styles.filterBox, { backgroundColor: colors.surface, borderBottomColor: colors.border }]}>
         <View style={[styles.searchRow, { borderColor: colors.border, backgroundColor: colors.background }]}>
@@ -607,17 +655,19 @@ export default function MasterDictionaryScreen() {
               </TouchableOpacity>
             );
           })}
-          <TouchableOpacity
-            onPress={() => setTopicsExpanded((v) => !v)}
-            style={[styles.chip, { borderColor: colors.border, backgroundColor: colors.background }]}
-          >
-            <Text style={[styles.chipText, { color: colors.blue }]}>
-              {topicsExpanded ? "Ẩn chủ đề ▲" : `Chủ đề (${selectedTopic}) ▼`}
-            </Text>
-          </TouchableOpacity>
+          {activeTab === "all" ? (
+            <TouchableOpacity
+              onPress={() => setTopicsExpanded((v) => !v)}
+              style={[styles.chip, { borderColor: colors.border, backgroundColor: colors.background }]}
+            >
+              <Text style={[styles.chipText, { color: colors.blue }]}>
+                {topicsExpanded ? "Ẩn chủ đề ▲" : `Chủ đề (${selectedTopic}) ▼`}
+              </Text>
+            </TouchableOpacity>
+          ) : null}
         </View>
 
-        {topicsExpanded ? (
+        {activeTab === "all" && topicsExpanded ? (
           <View style={styles.wrapRow}>
             {topicOptions.map((tp) => {
               const active = selectedTopic === tp;
@@ -680,7 +730,7 @@ export default function MasterDictionaryScreen() {
 
             <View style={[styles.cell, styles.headerCellRel, { width: wWord, borderRightWidth: 0 }]}>
               <Text style={[styles.thText, { fontSize: Math.round(12 * zoom), color: colors.text }]} numberOfLines={1}>
-                Hán tự
+                {activeTab === "measure" ? "Lượng từ" : "Hán tự"}
               </Text>
               <ColumnResizeHandle onDelta={(dx) => resizeCol("word", dx)} borderColor={gridBorder} />
             </View>
@@ -694,7 +744,7 @@ export default function MasterDictionaryScreen() {
 
             <View style={[styles.cell, styles.headerCellRel, { width: wMeaning, borderRightWidth: 0 }]}>
               <Text style={[styles.thText, { fontSize: Math.round(12 * zoom), color: colors.text }]} numberOfLines={1}>
-                Nghĩa
+                {activeTab === "measure" ? "Dùng cho" : "Nghĩa"}
               </Text>
               <ColumnResizeHandle onDelta={(dx) => resizeCol("meaning", dx)} borderColor={gridBorder} />
             </View>
@@ -771,6 +821,19 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingVertical: 6,
     borderBottomWidth: 1,
+  },
+  tabBar: {
+    flexDirection: "row",
+    borderBottomWidth: 1,
+  },
+  tabItem: {
+    flex: 1,
+    alignItems: "center",
+    paddingVertical: 9,
+  },
+  tabText: {
+    fontSize: 13,
+    fontWeight: "700",
   },
   filterBox: {
     paddingHorizontal: 12,
