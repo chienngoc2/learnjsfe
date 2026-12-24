@@ -56,6 +56,15 @@ function inferTocfl(rawLevel?: string, topicTitle?: string): string {
   return "Khác";
 }
 
+function normalizePinyin(str: string): string {
+  return str
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/ü|v/g, "u")
+    .replace(/[^a-z]/g, "");
+}
+
 function ColumnResizeHandle({
   onDelta,
   borderColor,
@@ -296,6 +305,8 @@ export default function MasterDictionaryScreen() {
 
   const filteredEntries = useMemo(() => {
     const q = search.trim().toLowerCase();
+    const qPy = normalizePinyin(q);
+
     const list = allEntries.filter((e) => {
       if (selectedTocfl !== "Tất cả" && e.tocfl !== selectedTocfl) return false;
       if (selectedTopic !== "Tất cả" && e.topic !== selectedTopic) return false;
@@ -303,6 +314,7 @@ export default function MasterDictionaryScreen() {
       return (
         e.word.toLowerCase().includes(q) ||
         e.pinyin.toLowerCase().includes(q) ||
+        (qPy.length > 0 && normalizePinyin(e.pinyin).includes(qPy)) ||
         e.meaning.toLowerCase().includes(q) ||
         e.exampleCn.toLowerCase().includes(q) ||
         e.exampleVn.toLowerCase().includes(q)
@@ -603,8 +615,10 @@ export default function MasterDictionaryScreen() {
           <TextInput
             value={search}
             onChangeText={setSearch}
-            placeholder="Tìm Hán tự, Pinyin, nghĩa hoặc ví dụ..."
+            placeholder="Tìm Hán tự, Pinyin (vd: nihao), nghĩa..."
             placeholderTextColor={colors.textMuted}
+            autoCapitalize="none"
+            autoCorrect={false}
             style={[styles.searchInput, { color: colors.text }]}
           />
           {search ? (
