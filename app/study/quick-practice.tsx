@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
   BackHandler,
+  Platform,
   ScrollView,
   StyleSheet,
   Text,
@@ -220,6 +221,18 @@ export default function QuickPracticeScreen() {
   };
 
   const handleReturnToWallpaper = () => {
+    if (router.canGoBack()) {
+      router.back();
+      return;
+    }
+    if (Platform.OS === "web") {
+      if (typeof window !== "undefined" && window.history.length > 1) {
+        window.history.back();
+        return;
+      }
+      router.replace("/study/master-dictionary" as any);
+      return;
+    }
     BackHandler.exitApp();
   };
 

@@ -2,7 +2,6 @@ import React, { useCallback, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   FlatList,
-  Modal,
   PanResponder,
   ScrollView,
   StyleSheet,
@@ -71,6 +70,15 @@ interface DictEntry {
 type TableRow =
   | { type: "header"; id: string; cluster: string; topic: string; count: number }
   | { type: "entry"; id: string; entry: DictEntry; rowIndex: number };
+
+interface AnalyzedWordItem {
+  word: string;
+  pinyin: string;
+  meaning: string;
+  tocfl: string;
+  topic: string;
+  examples: { cn: string; vn: string }[];
+}
 
 const TOCFL_RANK: Record<string, number> = {
   "TOCFL A1": 1,
@@ -151,7 +159,9 @@ export default function MasterDictionaryScreen() {
   const [topicsExpanded, setTopicsExpanded] = useState(true);
   const [addModalVisible, setAddModalVisible] = useState(false);
   const [addInputText, setAddInputText] = useState("");
-  const [addingWords, setAddingWords] = useState(false);
+  const [analyzingWords, setAnalyzingWords] = useState(false);
+  const [savingWords, setSavingWords] = useState(false);
+  const [previewWords, setPreviewWords] = useState<AnalyzedWordItem[]>([]);
   const [addError, setAddError] = useState<string | null>(null);
 
   const [zoom, setZoom] = useState(1.0);
@@ -186,12 +196,20 @@ export default function MasterDictionaryScreen() {
   const fetchUserWords = useCallback(async () => {
     setLoadingUser(true);
     try {
-      const res = await api.get("/api/vocab/lists");
+      const res = await api.get("/api/vocab/lists", {
+        params: { _t: Date.now() },
+        headers: { "Cache-Control": "no-cache" },
+      });
       if (res.data?.success && Array.isArray(res.data.data)) {
+        const listPriority = (title: string) => {
+          if (/^từ điển cá nhân$/i.test(title.trim())) return 0;
+          if (/đọc dịch|dịch|phân tích/i.test(title)) return 1;
+          return 2;
+        };
         const sortedLists = [...res.data.data].sort((a: any, b: any) => {
-          const isTransA = /từ điển cá nhân|đọc dịch|dịch|phân tích/i.test(String(a.title || ""));
-          const isTransB = /từ điển cá nhân|đọc dịch|dịch|phân tích/i.test(String(b.title || ""));
-          if (isTransA !== isTransB) return isTransA ? -1 : 1;
+          const pA = listPriority(String(a.title || ""));
+          const pB = listPriority(String(b.title || ""));
+          if (pA !== pB) return pA - pB;
           const timeA = new Date(a.updatedAt || a.createdAt || 0).getTime();
           const timeB = new Date(b.updatedAt || b.createdAt || 0).getTime();
           return timeB - timeA;
@@ -211,11 +229,22 @@ export default function MasterDictionaryScreen() {
 
             const tocfl = inferTocfl(p.jlpt || p.level, lessonTitle);
             const topic = getSemanticTopic(p.word) || inferTopicFromMeaning(p.meaning || lessonTitle);
-            const dbExamples = Array.isArray(p.examples) ? p.examples.filter((ex) => ex?.cn && ex?.vn) : [];
+            const rawExamples =
+              Array.isArray(p.examples) && p.examples.length > 0
+                ? p.examples
+                : Array.isArray(w.examples)
+                ? w.examples
+                : [];
+            const dbExamples = rawExamples
+              .map((ex: any) => ({
+                cn: String(ex?.cn || ex?.zh || ex?.jp || "").trim(),
+                vn: String(ex?.vn || ex?.vi || "").trim(),
+              }))
+              .filter((ex: any) => ex.cn && ex.vn);
             const fallbackMaster = masterLookupMap.get(wordKey);
             const usages =
               dbExamples.length > 0
-                ? dbExamples.map((ex) => ({ meaning: p.meaning || "", cn: ex.cn || "", vn: ex.vn || "" }))
+                ? dbExamples.map((ex: any) => ({ meaning: p.meaning || "", cn: ex.cn || "", vn: ex.vn || "" }))
                 : Array.isArray(fallbackMaster?.usages) && fallbackMaster.usages.length > 0
                 ? fallbackMaster.usages
                 : [{ meaning: p.meaning || "", cn: "", vn: "" }];
@@ -508,10 +537,10 @@ export default function MasterDictionaryScreen() {
     }
   };
 
-  const handleAiAddWords = async () => {
+  const handleAnalyzeWords = async () => {
     const cleanInput = addInputText.trim();
-    if (!cleanInput || addingWords) return;
-    setAddingWords(true);
+    if (!cleanInput || analyzingWords || savingWords) return;
+    setAnalyzingWords(true);
     setAddError(null);
     try {
       const analyzeRes = await api.post(
@@ -519,16 +548,47 @@ export default function MasterDictionaryScreen() {
         { input: cleanInput },
         { timeout: 60000 }
       );
-      const analyzed: any[] = analyzeRes.data?.data || [];
+      const analyzed: AnalyzedWordItem[] = (analyzeRes.data?.data || []).map((item: any) => ({
+        word: String(item?.word || "").trim(),
+        pinyin: String(item?.pinyin || "").trim(),
+        meaning: String(item?.meaning || "").trim(),
+        tocfl: String(item?.tocfl || "TOCFL A2").trim(),
+        topic: String(item?.topic || "Tính chất & Chung").trim(),
+        examples: Array.isArray(item?.examples)
+          ? item.examples
+              .map((e: any) => ({
+                cn: String(e?.cn || e?.zh || "").trim(),
+                vn: String(e?.vn || e?.vi || "").trim(),
+              }))
+              .filter((e: any) => e.cn && e.vn)
+          : [],
+      }));
       if (!analyzeRes.data?.success || analyzed.length === 0) {
         setAddError("AI không phân tích được từ nào, vui lòng kiểm tra lại nội dung nhập.");
         return;
       }
+      setPreviewWords(analyzed);
+    } catch (err: any) {
+      setAddError(
+        err?.response?.data?.error ||
+          err?.message ||
+          "Không thể kết nối AI để phân tích từ lúc này."
+      );
+    } finally {
+      setAnalyzingWords(false);
+    }
+  };
 
-      const savePayload = analyzed.map((item) => ({
+  const handleConfirmAddWords = async () => {
+    if (previewWords.length === 0 || savingWords) return;
+    setSavingWords(true);
+    setAddError(null);
+    try {
+      const savePayload = previewWords.map((item) => ({
         term: item.word,
         reading: item.pinyin || item.word,
         meaning: item.meaning,
+        examples: item.examples,
         def: JSON.stringify({
           reading: item.pinyin || item.word,
           pinyin: item.pinyin || "",
@@ -536,7 +596,7 @@ export default function MasterDictionaryScreen() {
           type: "noun",
           level: item.tocfl || "TOCFL A2",
           jlpt: item.tocfl || "TOCFL A2",
-          examples: Array.isArray(item.examples) ? item.examples : [],
+          examples: item.examples,
           notes: item.topic || "",
         }),
       }));
@@ -546,18 +606,70 @@ export default function MasterDictionaryScreen() {
         list: savePayload,
       });
 
+      // Cập nhật ngay vào state để hiện tức thì không cần F5
+      const nowStamp = Date.now();
+      const addedEntries: DictEntry[] = [];
+      const addedKeys = new Set<string>();
+      previewWords.forEach((item, idx) => {
+        const w = item.word.trim();
+        if (!w) return;
+        addedKeys.add(w.toLowerCase());
+        const tocfl = inferTocfl(item.tocfl);
+        const topic =
+          getSemanticTopic(w) ||
+          item.topic.trim() ||
+          inferTopicFromMeaning(item.meaning || "");
+        const cluster = getSemanticCluster(w);
+        const exList =
+          item.examples.length > 0 ? item.examples : [{ cn: "", vn: "" }];
+        exList.forEach((ex, uIdx) => {
+          addedEntries.push({
+            id: `added_${nowStamp}_${idx}_${uIdx}`,
+            word: w,
+            usageNum: exList.length > 1 ? uIdx + 1 : undefined,
+            usageTotal: exList.length > 1 ? exList.length : undefined,
+            pinyin: item.pinyin,
+            meaning: item.meaning,
+            exampleCn: ex.cn,
+            exampleVn: ex.vn,
+            tocfl,
+            topic,
+            cluster,
+            isUserAdded: true,
+            newestRank: -nowStamp + idx,
+            orderIndex: -10000 + idx * 10 + uIdx,
+          });
+        });
+      });
+
+      setUserEntries((prev) => [
+        ...addedEntries,
+        ...prev.filter((e) => !addedKeys.has(e.word.toLowerCase())),
+      ]);
+
+      if (activeTab !== "all") setActiveTab("all");
+      if (search.trim()) setSearch("");
+      if (selectedCluster) setSelectedCluster(null);
+      if (selectedTocfl !== "Tất cả" && !addedEntries.some((e) => e.tocfl === selectedTocfl)) {
+        setSelectedTocfl("Tất cả");
+      }
+      if (selectedTopic !== "Tất cả" && !addedEntries.some((e) => e.topic === selectedTopic)) {
+        setSelectedTopic("Tất cả");
+      }
+
+      const count = previewWords.length;
       setAddInputText("");
-      setAddModalVisible(false);
-      await fetchUserWords();
-      showNotice(`Đã thêm ${analyzed.length} từ mới vào Từ điển`);
+      setPreviewWords([]);
+      showNotice(`Đã thêm ${count} từ mới vào Từ điển`);
+      fetchUserWords();
     } catch (err: any) {
       setAddError(
         err?.response?.data?.error ||
           err?.message ||
-          "Không thể kết nối AI để phân tích từ lúc này."
+          "Lưu từ thất bại, vui lòng thử lại."
       );
     } finally {
-      setAddingWords(false);
+      setSavingWords(false);
     }
   };
 
@@ -1086,47 +1198,62 @@ export default function MasterDictionaryScreen() {
           />
         </View>
       </ScrollView>
-      {/* Modal Thêm từ bằng AI */}
-      <Modal
-        visible={addModalVisible}
-        transparent
-        animationType="fade"
-        onRequestClose={() => !addingWords && setAddModalVisible(false)}
-      >
-        <View style={styles.modalOverlay}>
-          <View
-            style={[
-              styles.modalCard,
-              { backgroundColor: colors.surface, borderColor: colors.border },
-            ]}
-          >
-            <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-              <Text style={{ fontSize: 16, fontWeight: "700", color: colors.text }}>
-                Thêm từ mới (AI tự phân tích)
+      {/* Khung thêm từ nổi góc dưới bên phải (kiểu khung chat Facebook PC) */}
+      {!addModalVisible ? (
+        <TouchableOpacity
+          activeOpacity={0.85}
+          onPress={() => {
+            setAddError(null);
+            setAddModalVisible(true);
+          }}
+          style={[
+            styles.chatFab,
+            { bottom: insets.bottom + 18 },
+          ]}
+        >
+          <MaterialIcons name="add-circle-outline" size={18} color="#FFF" />
+          <Text style={styles.chatFabText}>Thêm từ</Text>
+        </TouchableOpacity>
+      ) : (
+        <View
+          style={[
+            styles.chatBox,
+            {
+              bottom: insets.bottom + 12,
+              backgroundColor: colors.surface,
+              borderColor: colors.border,
+            },
+          ]}
+        >
+          {/* Header khung chat */}
+          <View style={styles.chatHeader}>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flex: 1 }}>
+              <MaterialIcons name="auto-awesome" size={16} color="#FFF" />
+              <Text style={styles.chatHeaderTitle} numberOfLines={1}>
+                Thêm từ mới (AI)
               </Text>
-              <TouchableOpacity
-                onPress={() => !addingWords && setAddModalVisible(false)}
-                style={{ padding: 4 }}
-              >
-                <MaterialIcons name="close" size={20} color={colors.textMuted} />
-              </TouchableOpacity>
             </View>
+            <TouchableOpacity
+              onPress={() => !analyzingWords && !savingWords && setAddModalVisible(false)}
+              style={{ padding: 4 }}
+            >
+              <MaterialIcons name="close" size={18} color="#FFF" />
+            </TouchableOpacity>
+          </View>
 
-            <Text style={{ fontSize: 12, color: colors.textMuted, lineHeight: 18 }}>
-              Nhập 1 hoặc nhiều từ tiếng Trung hoặc tiếng Việt (cách nhau bằng xuống dòng hoặc dấu phẩy). AI sẽ tự tạo Phồn Thể, Pinyin, nghĩa và câu ví dụ rồi lưu vào từ điển.
-            </Text>
-
+          <View style={styles.chatBody}>
             <TextInput
               value={addInputText}
               onChangeText={setAddInputText}
-              placeholder={"Ví dụ:\n壓力\nphấn đấu\n習慣, 準備"}
+              placeholder={"Nhập 1 hoặc nhiều từ Trung / Việt\n(xuống dòng hoặc cách bằng dấu phẩy)"}
               placeholderTextColor={colors.textMuted}
               multiline
               textAlignVertical="top"
-              editable={!addingWords}
+              editable={!analyzingWords && !savingWords}
               style={[
-                styles.modalInput,
+                styles.chatInput,
                 {
+                  minHeight: previewWords.length > 0 ? 54 : 84,
                   color: colors.text,
                   borderColor: colors.border,
                   backgroundColor: colors.background,
@@ -1134,53 +1261,144 @@ export default function MasterDictionaryScreen() {
               ]}
             />
 
+            <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+              <Text style={{ fontSize: 11, color: colors.textMuted, flex: 1 }}>
+                {previewWords.length > 0
+                  ? `Xem trước ${previewWords.length} từ · Bấm Lưu để thêm`
+                  : "Bấm Phân tích để xem Pinyin, nghĩa & ví dụ"}
+              </Text>
+              <TouchableOpacity
+                disabled={analyzingWords || savingWords || !addInputText.trim()}
+                onPress={handleAnalyzeWords}
+                style={[
+                  styles.chatActionBtn,
+                  {
+                    backgroundColor:
+                      analyzingWords || savingWords || !addInputText.trim()
+                        ? "#93C5FD"
+                        : "#2563EB",
+                  },
+                ]}
+              >
+                {analyzingWords ? (
+                  <ActivityIndicator size="small" color="#FFF" />
+                ) : (
+                  <MaterialIcons name="search" size={14} color="#FFF" />
+                )}
+                <Text style={styles.chatActionBtnText}>
+                  {analyzingWords ? "Đang phân tích..." : "Phân tích"}
+                </Text>
+              </TouchableOpacity>
+            </View>
+
             {addError ? (
               <Text style={{ fontSize: 12, color: "#EF4444" }}>{addError}</Text>
             ) : null}
 
-            <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 8 }}>
-              <TouchableOpacity
-                disabled={addingWords}
-                onPress={() => setAddModalVisible(false)}
-                style={[
-                  styles.modalBtn,
-                  {
-                    borderWidth: 1,
-                    borderColor: colors.border,
-                    backgroundColor: colors.background,
-                  },
-                ]}
+            {/* Danh sách xem trước đầy đủ Hán tự · Pinyin · Nghĩa · Ví dụ trước khi bấm Thêm */}
+            {previewWords.length > 0 ? (
+              <ScrollView
+                style={[styles.previewScroll, { borderColor: colors.border }]}
+                contentContainerStyle={{ gap: 8, padding: 8 }}
               >
-                <Text style={{ color: colors.text, fontWeight: "600", fontSize: 13 }}>Hủy</Text>
-              </TouchableOpacity>
+                {previewWords.map((item, idx) => (
+                  <View
+                    key={`${item.word}_${idx}`}
+                    style={[
+                      styles.previewCard,
+                      {
+                        backgroundColor: colors.background,
+                        borderColor: colors.border,
+                      },
+                    ]}
+                  >
+                    <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+                      <View style={{ flexDirection: "row", alignItems: "baseline", gap: 6, flex: 1, flexWrap: "wrap" }}>
+                        <Text style={{ fontSize: 16, fontWeight: "800", color: colors.text }}>
+                          {item.word}
+                        </Text>
+                        <Text style={{ fontSize: 12, color: colors.blue, fontWeight: "600" }}>
+                          {item.pinyin}
+                        </Text>
+                        <Text style={{ fontSize: 10, color: colors.textMuted }}>
+                          {item.tocfl} · {item.topic}
+                        </Text>
+                      </View>
+                      <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                        <TouchableOpacity onPress={() => speak(item.word)}>
+                          <MaterialIcons name="volume-up" size={16} color={colors.blue} />
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          onPress={() =>
+                            setPreviewWords((prev) => prev.filter((_, i) => i !== idx))
+                          }
+                        >
+                          <MaterialIcons name="close" size={15} color={colors.textMuted} />
+                        </TouchableOpacity>
+                      </View>
+                    </View>
 
-              <TouchableOpacity
-                disabled={addingWords || !addInputText.trim()}
-                onPress={handleAiAddWords}
-                style={[
-                  styles.modalBtn,
-                  {
-                    backgroundColor:
-                      addingWords || !addInputText.trim() ? "#93C5FD" : "#2563EB",
-                    flexDirection: "row",
-                    alignItems: "center",
-                    gap: 6,
-                  },
-                ]}
-              >
-                {addingWords ? (
-                  <ActivityIndicator size="small" color="#FFF" />
-                ) : (
-                  <MaterialIcons name="auto-awesome" size={15} color="#FFF" />
-                )}
-                <Text style={{ color: "#FFF", fontWeight: "700", fontSize: 13 }}>
-                  {addingWords ? "Đang phân tích..." : "Phân tích & Thêm"}
-                </Text>
-              </TouchableOpacity>
-            </View>
+                    <Text style={{ fontSize: 12.5, fontWeight: "600", color: colors.text, marginTop: 2 }}>
+                      {item.meaning}
+                    </Text>
+
+                    {item.examples.length > 0 ? (
+                      <View style={{ marginTop: 4, gap: 3, borderTopWidth: 1, borderTopColor: gridBorder, paddingTop: 4 }}>
+                        {item.examples.map((ex, eIdx) => (
+                          <View key={eIdx}>
+                            <Text style={{ fontSize: 12, color: colors.text }}>{ex.cn}</Text>
+                            <Text style={{ fontSize: 11, color: colors.textMuted }}>{ex.vn}</Text>
+                          </View>
+                        ))}
+                      </View>
+                    ) : (
+                      <Text style={{ fontSize: 11, color: "#D97706", marginTop: 3 }}>
+                        Chưa có ví dụ
+                      </Text>
+                    )}
+                  </View>
+                ))}
+              </ScrollView>
+            ) : null}
+
+            {previewWords.length > 0 ? (
+              <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 8 }}>
+                <TouchableOpacity
+                  disabled={savingWords}
+                  onPress={() => setPreviewWords([])}
+                  style={[
+                    styles.chatActionBtn,
+                    {
+                      backgroundColor: colors.background,
+                      borderWidth: 1,
+                      borderColor: colors.border,
+                    },
+                  ]}
+                >
+                  <Text style={[styles.chatActionBtnText, { color: colors.text }]}>Xóa xem trước</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  disabled={savingWords}
+                  onPress={handleConfirmAddWords}
+                  style={[
+                    styles.chatActionBtn,
+                    { backgroundColor: savingWords ? "#93C5FD" : "#16A34A" },
+                  ]}
+                >
+                  {savingWords ? (
+                    <ActivityIndicator size="small" color="#FFF" />
+                  ) : (
+                    <MaterialIcons name="check" size={15} color="#FFF" />
+                  )}
+                  <Text style={styles.chatActionBtnText}>
+                    {savingWords ? "Đang lưu..." : `Thêm vào từ điển (${previewWords.length})`}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            ) : null}
           </View>
         </View>
-      </Modal>
+      )}
     </View>
   );
 }
@@ -1292,31 +1510,88 @@ const styles = StyleSheet.create({
     borderRightWidth: 1,
   },
   thText: { fontWeight: "700" },
-  modalOverlay: {
-    flex: 1,
-    backgroundColor: "rgba(0,0,0,0.5)",
-    justifyContent: "center",
+  chatFab: {
+    position: "absolute",
+    right: 18,
+    zIndex: 50,
+    flexDirection: "row",
     alignItems: "center",
-    padding: 18,
-  },
-  modalCard: {
-    width: "100%",
-    maxWidth: 460,
-    borderRadius: 14,
-    borderWidth: 1,
-    padding: 16,
-    gap: 12,
-  },
-  modalInput: {
-    minHeight: 110,
-    borderWidth: 1,
-    borderRadius: 8,
-    padding: 10,
-    fontSize: 14,
-  },
-  modalBtn: {
+    gap: 6,
+    backgroundColor: "#2563EB",
     paddingHorizontal: 14,
     paddingVertical: 10,
+    borderRadius: 999,
+    shadowColor: "#000",
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.22,
+    shadowRadius: 6,
+    elevation: 6,
+  },
+  chatFabText: {
+    color: "#FFF",
+    fontSize: 13,
+    fontWeight: "700",
+  },
+  chatBox: {
+    position: "absolute",
+    right: 16,
+    zIndex: 50,
+    width: 390,
+    maxWidth: "92%",
+    maxHeight: 540,
+    borderRadius: 12,
+    borderWidth: 1,
+    overflow: "hidden",
+    shadowColor: "#000",
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.22,
+    shadowRadius: 12,
+    elevation: 10,
+  },
+  chatHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    backgroundColor: "#2563EB",
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+  },
+  chatHeaderTitle: {
+    color: "#FFF",
+    fontSize: 14,
+    fontWeight: "700",
+  },
+  chatBody: {
+    padding: 10,
+    gap: 8,
+  },
+  chatInput: {
+    borderWidth: 1,
     borderRadius: 8,
+    padding: 9,
+    fontSize: 13,
+  },
+  chatActionBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 7,
+  },
+  chatActionBtnText: {
+    color: "#FFF",
+    fontSize: 12,
+    fontWeight: "700",
+  },
+  previewScroll: {
+    maxHeight: 270,
+    borderWidth: 1,
+    borderRadius: 8,
+  },
+  previewCard: {
+    borderWidth: 1,
+    borderRadius: 8,
+    padding: 8,
   },
 });
