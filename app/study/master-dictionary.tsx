@@ -2,6 +2,7 @@ import React, { useCallback, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   FlatList,
+  Modal,
   PanResponder,
   ScrollView,
   StyleSheet,
@@ -18,9 +19,36 @@ import api from "../../services/api";
 import { useTheme } from "@/src/context/ThemeContext";
 import { parseWord } from "../../src/utils/wordParser";
 import { copyTextToClipboard } from "../../src/utils/clipboard";
-import { inferTopicFromMeaning } from "../../src/utils/topicClassifier";
+import {
+  getSynonymGroup,
+  getTopicOrderIndex,
+  inferTopicFromMeaning,
+} from "../../src/utils/topicClassifier";
 import { MEASURE_WORDS } from "../../src/data/measureWords";
 import masterData from "@/assets/data/vocab_master.json";
+import semanticOrderData from "@/assets/data/vocab_semantic_order.json";
+
+const SEMANTIC_TOPICS: string[] = (semanticOrderData as any)?.topics || [];
+const SEMANTIC_GROUPS: string[] = (semanticOrderData as any)?.groups || [];
+const SEMANTIC_ORDER: Record<string, [number, number, number?]> =
+  (semanticOrderData as any)?.order || {};
+
+function getSemanticTopic(word: string): string | undefined {
+  const entry = SEMANTIC_ORDER[word.trim()];
+  if (!entry) return undefined;
+  return SEMANTIC_TOPICS[entry[1]];
+}
+
+function getSemanticCluster(word: string): string | undefined {
+  const entry = SEMANTIC_ORDER[word.trim()];
+  if (!entry || entry[2] === undefined) return undefined;
+  return SEMANTIC_GROUPS[entry[2]];
+}
+
+function getSemanticRank(word: string): number | undefined {
+  const entry = SEMANTIC_ORDER[word.trim()];
+  return entry ? entry[0] : undefined;
+}
 
 interface DictEntry {
   id: string;
@@ -33,11 +61,16 @@ interface DictEntry {
   exampleVn: string;
   tocfl: string;
   topic: string;
+  cluster?: string;
   pos?: string;
   isUserAdded: boolean;
   newestRank: number;
   orderIndex: number;
 }
+
+type TableRow =
+  | { type: "header"; id: string; cluster: string; topic: string; count: number }
+  | { type: "entry"; id: string; entry: DictEntry; rowIndex: number };
 
 const TOCFL_RANK: Record<string, number> = {
   "TOCFL A1": 1,
@@ -111,10 +144,15 @@ export default function MasterDictionaryScreen() {
   const [search, setSearch] = useState("");
   const [selectedTocfl, setSelectedTocfl] = useState<string>("Tất cả");
   const [selectedTopic, setSelectedTopic] = useState<string>("Tất cả");
-  const [sortBy, setSortBy] = useState<"newest" | "tocfl" | "pinyin">("newest");
+  const [selectedCluster, setSelectedCluster] = useState<string | null>(null);
+  const [sortBy, setSortBy] = useState<"newest" | "similar" | "tocfl" | "pinyin">("newest");
   const [selectedSet, setSelectedSet] = useState<Record<string, boolean>>({});
   const [notice, setNotice] = useState<string | null>(null);
   const [topicsExpanded, setTopicsExpanded] = useState(true);
+  const [addModalVisible, setAddModalVisible] = useState(false);
+  const [addInputText, setAddInputText] = useState("");
+  const [addingWords, setAddingWords] = useState(false);
+  const [addError, setAddError] = useState<string | null>(null);
 
   const [zoom, setZoom] = useState(1.0);
   const [colWidths, setColWidths] = useState({
@@ -151,8 +189,8 @@ export default function MasterDictionaryScreen() {
       const res = await api.get("/api/vocab/lists");
       if (res.data?.success && Array.isArray(res.data.data)) {
         const sortedLists = [...res.data.data].sort((a: any, b: any) => {
-          const isTransA = /đọc dịch|dịch|phân tích/i.test(String(a.title || ""));
-          const isTransB = /đọc dịch|dịch|phân tích/i.test(String(b.title || ""));
+          const isTransA = /từ điển cá nhân|đọc dịch|dịch|phân tích/i.test(String(a.title || ""));
+          const isTransB = /từ điển cá nhân|đọc dịch|dịch|phân tích/i.test(String(b.title || ""));
           if (isTransA !== isTransB) return isTransA ? -1 : 1;
           const timeA = new Date(a.updatedAt || a.createdAt || 0).getTime();
           const timeB = new Date(b.updatedAt || b.createdAt || 0).getTime();
@@ -172,7 +210,7 @@ export default function MasterDictionaryScreen() {
             seenUserWords.add(wordKey);
 
             const tocfl = inferTocfl(p.jlpt || p.level, lessonTitle);
-            const topic = inferTopicFromMeaning(p.meaning || lessonTitle);
+            const topic = getSemanticTopic(p.word) || inferTopicFromMeaning(p.meaning || lessonTitle);
             const dbExamples = Array.isArray(p.examples) ? p.examples.filter((ex) => ex?.cn && ex?.vn) : [];
             const fallbackMaster = masterLookupMap.get(wordKey);
             const usages =
@@ -195,6 +233,7 @@ export default function MasterDictionaryScreen() {
                 exampleVn: String(u.vn || "").trim(),
                 tocfl,
                 topic,
+                cluster: getSemanticCluster(p.word),
                 isUserAdded: true,
                 newestRank: wordOrderBase,
                 orderIndex: wordOrderBase * 10 + uIdx,
@@ -227,7 +266,7 @@ export default function MasterDictionaryScreen() {
       if (!word) return;
       const baseMeaning = String(w.meaning || "").trim();
       const tocfl = inferTocfl(w.level);
-      const topic = String(w.topic || "").trim() || inferTopicFromMeaning(baseMeaning);
+      const topic = getSemanticTopic(word) || String(w.topic || "").trim() || inferTopicFromMeaning(baseMeaning);
       const pos = String(w.pos || "").trim();
       const usages =
         Array.isArray(w.usages) && w.usages.length > 0
@@ -248,6 +287,7 @@ export default function MasterDictionaryScreen() {
           exampleVn: String(u.vn || "").trim(),
           tocfl,
           topic,
+          cluster: getSemanticCluster(word),
           pos,
           isUserAdded: false,
           newestRank,
@@ -293,13 +333,10 @@ export default function MasterDictionaryScreen() {
   }, [allEntries]);
 
   const topicOptions = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const e of allEntries) {
-      counts.set(e.topic, (counts.get(e.topic) || 0) + 1);
-    }
-    const sorted = Array.from(counts.entries())
-      .sort((a, b) => b[1] - a[1])
-      .map(([name]) => name);
+    const present = new Set(allEntries.map((e) => e.topic));
+    const sorted = Array.from(present).sort(
+      (a, b) => getTopicOrderIndex(a) - getTopicOrderIndex(b)
+    );
     return ["Tất cả", ...sorted];
   }, [allEntries]);
 
@@ -310,6 +347,7 @@ export default function MasterDictionaryScreen() {
     const list = allEntries.filter((e) => {
       if (selectedTocfl !== "Tất cả" && e.tocfl !== selectedTocfl) return false;
       if (selectedTopic !== "Tất cả" && e.topic !== selectedTopic) return false;
+      if (selectedCluster && e.cluster !== selectedCluster) return false;
       if (!q) return true;
       return (
         e.word.toLowerCase().includes(q) ||
@@ -317,10 +355,63 @@ export default function MasterDictionaryScreen() {
         (qPy.length > 0 && normalizePinyin(e.pinyin).includes(qPy)) ||
         e.meaning.toLowerCase().includes(q) ||
         e.exampleCn.toLowerCase().includes(q) ||
-        e.exampleVn.toLowerCase().includes(q)
+        e.exampleVn.toLowerCase().includes(q) ||
+        (e.cluster ? e.cluster.toLowerCase().includes(q) : false)
       );
     });
 
+    if (sortBy === "similar") {
+      // Ưu tiên thứ tự ngữ nghĩa thật đã phân cụm cho toàn bộ từ hiện có trong từ điển
+      // Các từ mới thêm sau này chưa có trong map sẽ rơi vào đúng chủ đề + gom theo chữ Hán chung
+      const topicCharFreq = new Map<string, Map<string, number>>();
+      for (const e of list) {
+        let cmap = topicCharFreq.get(e.topic);
+        if (!cmap) {
+          cmap = new Map();
+          topicCharFreq.set(e.topic, cmap);
+        }
+        const chars = Array.from(new Set(e.word.split("").filter((c) => /[\u4e00-\u9fff]/.test(c))));
+        for (const c of chars) cmap.set(c, (cmap.get(c) || 0) + 1);
+      }
+
+      const getFallbackKey = (e: DictEntry) => {
+        const syn = getSynonymGroup(e.word);
+        if (syn) return { key: syn.group, rank: syn.rank };
+        const cmap = topicCharFreq.get(e.topic);
+        const chars = e.word.split("").filter((c) => /[\u4e00-\u9fff]/.test(c));
+        let bestChar = chars[0] || e.word;
+        let bestCnt = 0;
+        for (const c of chars) {
+          const cnt = cmap?.get(c) || 0;
+          if (cnt > bestCnt) {
+            bestCnt = cnt;
+            bestChar = c;
+          }
+        }
+        return {
+          key: bestCnt >= 2 ? `char_${bestChar}` : `zzz_${e.pinyin || e.word}`,
+          rank: e.word.length,
+        };
+      };
+
+      return [...list].sort((a, b) => {
+        const tpDiff = getTopicOrderIndex(a.topic) - getTopicOrderIndex(b.topic);
+        if (tpDiff !== 0) return tpDiff;
+        const semA = getSemanticRank(a.word);
+        const semB = getSemanticRank(b.word);
+        if (semA !== undefined && semB !== undefined) {
+          if (semA !== semB) return semA - semB;
+          return a.orderIndex - b.orderIndex;
+        }
+        if (semA !== undefined) return -1;
+        if (semB !== undefined) return 1;
+        const ca = getFallbackKey(a);
+        const cb = getFallbackKey(b);
+        if (ca.key !== cb.key) return ca.key.localeCompare(cb.key);
+        if (ca.rank !== cb.rank) return ca.rank - cb.rank;
+        return a.orderIndex - b.orderIndex;
+      });
+    }
     if (sortBy === "tocfl") {
       return [...list].sort((a, b) => {
         const diff = (TOCFL_RANK[a.tocfl] || 99) - (TOCFL_RANK[b.tocfl] || 99);
@@ -342,7 +433,49 @@ export default function MasterDictionaryScreen() {
       });
     }
     return list;
-  }, [allEntries, selectedTocfl, selectedTopic, search, sortBy]);
+  }, [allEntries, selectedTocfl, selectedTopic, selectedCluster, search, sortBy]);
+
+  const showClusterHeaders =
+    activeTab === "all" &&
+    (sortBy === "similar" || selectedTopic === "Từ nối" || selectedCluster !== null);
+
+  const tableRows: TableRow[] = useMemo(() => {
+    if (!showClusterHeaders) {
+      return filteredEntries.map((entry, idx) => ({
+        type: "entry",
+        id: entry.id,
+        entry,
+        rowIndex: idx,
+      }));
+    }
+    const rows: TableRow[] = [];
+    const clusterCounts = new Map<string, number>();
+    for (const e of filteredEntries) {
+      const cname = e.cluster || e.topic;
+      clusterCounts.set(cname, (clusterCounts.get(cname) || 0) + 1);
+    }
+    let lastCluster: string | null = null;
+    filteredEntries.forEach((entry, idx) => {
+      const cname = entry.cluster || entry.topic;
+      if (cname !== lastCluster) {
+        rows.push({
+          type: "header",
+          id: `hdr_${idx}_${cname}`,
+          cluster: cname,
+          topic: entry.topic,
+          count: clusterCounts.get(cname) || 0,
+        });
+        lastCluster = cname;
+      }
+      rows.push({
+        type: "entry",
+        id: entry.id,
+        entry,
+        rowIndex: idx,
+      });
+    });
+    return rows;
+  }, [filteredEntries, showClusterHeaders]);
 
   const selectedCount = useMemo(
     () => filteredEntries.filter((e) => selectedSet[e.id]).length,
@@ -375,6 +508,59 @@ export default function MasterDictionaryScreen() {
     }
   };
 
+  const handleAiAddWords = async () => {
+    const cleanInput = addInputText.trim();
+    if (!cleanInput || addingWords) return;
+    setAddingWords(true);
+    setAddError(null);
+    try {
+      const analyzeRes = await api.post(
+        "/api/vocab/ai-analyze-words",
+        { input: cleanInput },
+        { timeout: 60000 }
+      );
+      const analyzed: any[] = analyzeRes.data?.data || [];
+      if (!analyzeRes.data?.success || analyzed.length === 0) {
+        setAddError("AI không phân tích được từ nào, vui lòng kiểm tra lại nội dung nhập.");
+        return;
+      }
+
+      const savePayload = analyzed.map((item) => ({
+        term: item.word,
+        reading: item.pinyin || item.word,
+        meaning: item.meaning,
+        def: JSON.stringify({
+          reading: item.pinyin || item.word,
+          pinyin: item.pinyin || "",
+          meaning: item.meaning,
+          type: "noun",
+          level: item.tocfl || "TOCFL A2",
+          jlpt: item.tocfl || "TOCFL A2",
+          examples: Array.isArray(item.examples) ? item.examples : [],
+          notes: item.topic || "",
+        }),
+      }));
+
+      await api.post("/api/vocab/save", {
+        title: "Từ điển cá nhân",
+        list: savePayload,
+      });
+
+      setAddInputText("");
+      setAddModalVisible(false);
+      await fetchUserWords();
+      showNotice(`Đã thêm ${analyzed.length} từ mới vào Từ điển`);
+    } catch (err: any) {
+      setAddError(
+        err?.response?.data?.error ||
+          err?.message ||
+          "Không thể kết nối AI để phân tích từ lúc này."
+      );
+    } finally {
+      setAddingWords(false);
+    }
+  };
+
   const speak = (text: string) => {
     if (!text) return;
     Speech.stop();
@@ -395,7 +581,74 @@ export default function MasterDictionaryScreen() {
   const wSpeak = Math.round(46 * zoom);
   const totalTableWidth = wCheck + wIdx + wWord + wPinyin + wMeaning + wExample + wSpeak;
 
-  const renderRow = ({ item, index }: { item: DictEntry; index: number }) => {
+  const renderRow = ({ item: row }: { item: TableRow }) => {
+    if (row.type === "header") {
+      const isClusterActive = selectedCluster === row.cluster;
+      return (
+        <TouchableOpacity
+          activeOpacity={0.75}
+          onPress={() =>
+            setSelectedCluster((prev) => (prev === row.cluster ? null : row.cluster))
+          }
+          style={[
+            styles.row,
+            {
+              minHeight: Math.round(32 * zoom),
+              backgroundColor: isClusterActive
+                ? isDark
+                  ? "#1E3A5F"
+                  : "#DBEAFE"
+                : isDark
+                ? "#172554"
+                : "#EFF6FF",
+              borderBottomColor: gridBorder,
+              paddingHorizontal: 10,
+              alignItems: "center",
+              justifyContent: "space-between",
+            },
+          ]}
+        >
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+            <MaterialIcons
+              name={isClusterActive ? "filter-alt" : "label-outline"}
+              size={Math.round(14 * zoom)}
+              color={colors.blue}
+            />
+            <Text
+              style={{
+                fontSize: Math.round(12.5 * zoom),
+                fontWeight: "700",
+                color: colors.blue,
+              }}
+              numberOfLines={1}
+            >
+              {row.cluster}
+            </Text>
+            <Text
+              style={{
+                fontSize: Math.round(11 * zoom),
+                color: colors.textMuted,
+                fontWeight: "600",
+              }}
+            >
+              ({row.count} từ)
+            </Text>
+          </View>
+          <Text
+            style={{
+              fontSize: Math.round(11 * zoom),
+              fontWeight: "600",
+              color: isClusterActive ? "#DC2626" : colors.blue,
+            }}
+          >
+            {isClusterActive ? "✕ Bỏ lọc cụm" : "Bấm lọc cụm →"}
+          </Text>
+        </TouchableOpacity>
+      );
+    }
+
+    const item = row.entry;
+    const index = row.rowIndex;
     const checked = Boolean(selectedSet[item.id]);
     return (
       <View
@@ -564,11 +817,29 @@ export default function MasterDictionaryScreen() {
         </TouchableOpacity>
 
         <TouchableOpacity
-          onPress={handleCopyHanzi}
-          style={[styles.copyBtn, { backgroundColor: colors.blue }]}
+          onPress={() => {
+            setAddError(null);
+            setAddModalVisible(true);
+          }}
+          style={[styles.copyBtn, { backgroundColor: "#2563EB" }]}
         >
-          <MaterialIcons name="content-copy" size={14} color="#FFF" />
-          <Text style={styles.copyBtnText}>
+          <MaterialIcons name="add" size={16} color="#FFF" />
+          <Text style={styles.copyBtnText}>Thêm</Text>
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          onPress={handleCopyHanzi}
+          style={[
+            styles.copyBtn,
+            {
+              backgroundColor: colors.background,
+              borderWidth: 1,
+              borderColor: colors.border,
+            },
+          ]}
+        >
+          <MaterialIcons name="content-copy" size={14} color={colors.text} />
+          <Text style={[styles.copyBtnText, { color: colors.text }]}>
             {selectedCount > 0 ? `Copy (${selectedCount})` : `Copy`}
           </Text>
         </TouchableOpacity>
@@ -593,6 +864,7 @@ export default function MasterDictionaryScreen() {
               onPress={() => {
                 setActiveTab(t.id);
                 setSelectedTopic("Tất cả");
+                setSelectedCluster(null);
                 setSelectedSet({});
               }}
               style={[
@@ -615,7 +887,7 @@ export default function MasterDictionaryScreen() {
           <TextInput
             value={search}
             onChangeText={setSearch}
-            placeholder="Tìm Hán tự, Pinyin (vd: nihao), nghĩa..."
+            placeholder="Tìm Hán tự, Pinyin, nghĩa, tên cụm..."
             placeholderTextColor={colors.textMuted}
             autoCapitalize="none"
             autoCorrect={false}
@@ -648,8 +920,9 @@ export default function MasterDictionaryScreen() {
             );
           })}
           {[
-            { id: "tocfl", label: "Xếp TOCFL" },
             { id: "newest", label: "Mới nhất" },
+            { id: "similar", label: "Gần nghĩa" },
+            { id: "tocfl", label: "Xếp TOCFL" },
             { id: "pinyin", label: "A-Z" },
           ].map((s) => {
             const active = sortBy === s.id;
@@ -669,6 +942,22 @@ export default function MasterDictionaryScreen() {
               </TouchableOpacity>
             );
           })}
+          {activeTab === "all" && selectedCluster ? (
+            <TouchableOpacity
+              onPress={() => setSelectedCluster(null)}
+              style={[
+                styles.chip,
+                {
+                  borderColor: colors.blue,
+                  backgroundColor: isDark ? "#1E3A5F" : "#DBEAFE",
+                },
+              ]}
+            >
+              <Text style={[styles.chipText, { color: colors.blue }]}>
+                Cụm: {selectedCluster} ✕
+              </Text>
+            </TouchableOpacity>
+          ) : null}
           {activeTab === "all" ? (
             <TouchableOpacity
               onPress={() => setTopicsExpanded((v) => !v)}
@@ -688,7 +977,11 @@ export default function MasterDictionaryScreen() {
               return (
                 <TouchableOpacity
                   key={tp}
-                  onPress={() => setSelectedTopic(tp)}
+                  onPress={() => {
+                    setSelectedTopic(tp);
+                    setSelectedCluster(null);
+                    if (tp === "Từ nối") setSortBy("similar");
+                  }}
                   style={[
                     styles.chip,
                     {
@@ -776,7 +1069,7 @@ export default function MasterDictionaryScreen() {
           </View>
 
           <FlatList
-            data={filteredEntries}
+            data={tableRows}
             keyExtractor={(item) => item.id}
             renderItem={renderRow}
             initialNumToRender={30}
@@ -793,6 +1086,101 @@ export default function MasterDictionaryScreen() {
           />
         </View>
       </ScrollView>
+      {/* Modal Thêm từ bằng AI */}
+      <Modal
+        visible={addModalVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => !addingWords && setAddModalVisible(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View
+            style={[
+              styles.modalCard,
+              { backgroundColor: colors.surface, borderColor: colors.border },
+            ]}
+          >
+            <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+              <Text style={{ fontSize: 16, fontWeight: "700", color: colors.text }}>
+                Thêm từ mới (AI tự phân tích)
+              </Text>
+              <TouchableOpacity
+                onPress={() => !addingWords && setAddModalVisible(false)}
+                style={{ padding: 4 }}
+              >
+                <MaterialIcons name="close" size={20} color={colors.textMuted} />
+              </TouchableOpacity>
+            </View>
+
+            <Text style={{ fontSize: 12, color: colors.textMuted, lineHeight: 18 }}>
+              Nhập 1 hoặc nhiều từ tiếng Trung hoặc tiếng Việt (cách nhau bằng xuống dòng hoặc dấu phẩy). AI sẽ tự tạo Phồn Thể, Pinyin, nghĩa và câu ví dụ rồi lưu vào từ điển.
+            </Text>
+
+            <TextInput
+              value={addInputText}
+              onChangeText={setAddInputText}
+              placeholder={"Ví dụ:\n壓力\nphấn đấu\n習慣, 準備"}
+              placeholderTextColor={colors.textMuted}
+              multiline
+              textAlignVertical="top"
+              editable={!addingWords}
+              style={[
+                styles.modalInput,
+                {
+                  color: colors.text,
+                  borderColor: colors.border,
+                  backgroundColor: colors.background,
+                },
+              ]}
+            />
+
+            {addError ? (
+              <Text style={{ fontSize: 12, color: "#EF4444" }}>{addError}</Text>
+            ) : null}
+
+            <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 8 }}>
+              <TouchableOpacity
+                disabled={addingWords}
+                onPress={() => setAddModalVisible(false)}
+                style={[
+                  styles.modalBtn,
+                  {
+                    borderWidth: 1,
+                    borderColor: colors.border,
+                    backgroundColor: colors.background,
+                  },
+                ]}
+              >
+                <Text style={{ color: colors.text, fontWeight: "600", fontSize: 13 }}>Hủy</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                disabled={addingWords || !addInputText.trim()}
+                onPress={handleAiAddWords}
+                style={[
+                  styles.modalBtn,
+                  {
+                    backgroundColor:
+                      addingWords || !addInputText.trim() ? "#93C5FD" : "#2563EB",
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 6,
+                  },
+                ]}
+              >
+                {addingWords ? (
+                  <ActivityIndicator size="small" color="#FFF" />
+                ) : (
+                  <MaterialIcons name="auto-awesome" size={15} color="#FFF" />
+                )}
+                <Text style={{ color: "#FFF", fontWeight: "700", fontSize: 13 }}>
+                  {addingWords ? "Đang phân tích..." : "Phân tích & Thêm"}
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 }
@@ -904,4 +1292,31 @@ const styles = StyleSheet.create({
     borderRightWidth: 1,
   },
   thText: { fontWeight: "700" },
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: "rgba(0,0,0,0.5)",
+    justifyContent: "center",
+    alignItems: "center",
+    padding: 18,
+  },
+  modalCard: {
+    width: "100%",
+    maxWidth: 460,
+    borderRadius: 14,
+    borderWidth: 1,
+    padding: 16,
+    gap: 12,
+  },
+  modalInput: {
+    minHeight: 110,
+    borderWidth: 1,
+    borderRadius: 8,
+    padding: 10,
+    fontSize: 14,
+  },
+  modalBtn: {
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 8,
+  },
 });
