@@ -24,6 +24,7 @@ import {
   inferTopicFromMeaning,
 } from "../../src/utils/topicClassifier";
 import { MEASURE_WORDS } from "../../src/data/measureWords";
+import HandwritingCanvas from "../../components/HandwritingCanvas";
 import masterData from "@/assets/data/vocab_master.json";
 import semanticOrderData from "@/assets/data/vocab_semantic_order.json";
 
@@ -77,7 +78,23 @@ interface AnalyzedWordItem {
   meaning: string;
   tocfl: string;
   topic: string;
-  examples: { cn: string; vn: string }[];
+  examples: { meaning?: string; cn: string; vn: string }[];
+}
+
+function dedupeUsagesByMeaning(
+  list: { meaning?: string; cn: string; vn: string }[],
+  fallbackMeaning: string
+): { meaning: string; cn: string; vn: string }[] {
+  const out: { meaning: string; cn: string; vn: string }[] = [];
+  const seen = new Set<string>();
+  for (const item of list) {
+    const m = String(item.meaning || fallbackMeaning || "").trim();
+    const key = m.toLowerCase().replace(/\s+/g, " ");
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ meaning: m, cn: item.cn, vn: item.vn });
+  }
+  return out;
 }
 
 const TOCFL_RANK: Record<string, number> = {
@@ -158,6 +175,7 @@ export default function MasterDictionaryScreen() {
   const [notice, setNotice] = useState<string | null>(null);
   const [topicsExpanded, setTopicsExpanded] = useState(true);
   const [addModalVisible, setAddModalVisible] = useState(false);
+  const [showHandwriting, setShowHandwriting] = useState(false);
   const [addInputText, setAddInputText] = useState("");
   const [analyzingWords, setAnalyzingWords] = useState(false);
   const [savingWords, setSavingWords] = useState(false);
@@ -237,16 +255,18 @@ export default function MasterDictionaryScreen() {
                 : [];
             const dbExamples = rawExamples
               .map((ex: any) => ({
+                meaning: String(ex?.meaning || p.meaning || "").trim(),
                 cn: String(ex?.cn || ex?.zh || ex?.jp || "").trim(),
                 vn: String(ex?.vn || ex?.vi || "").trim(),
               }))
               .filter((ex: any) => ex.cn && ex.vn);
+            const distinctDbExamples = dedupeUsagesByMeaning(dbExamples, p.meaning || "");
             const fallbackMaster = masterLookupMap.get(wordKey);
             const usages =
-              dbExamples.length > 0
-                ? dbExamples.map((ex: any) => ({ meaning: p.meaning || "", cn: ex.cn || "", vn: ex.vn || "" }))
+              distinctDbExamples.length > 0
+                ? distinctDbExamples
                 : Array.isArray(fallbackMaster?.usages) && fallbackMaster.usages.length > 0
-                ? fallbackMaster.usages
+                ? dedupeUsagesByMeaning(fallbackMaster.usages, p.meaning || "")
                 : [{ meaning: p.meaning || "", cn: "", vn: "" }];
 
             const wordOrderBase = idx++;
@@ -352,6 +372,18 @@ export default function MasterDictionaryScreen() {
       ...masterEntries.filter((m) => !userWordSet.has(m.word.toLowerCase())),
     ];
   }, [activeTab, measureEntries, userEntries, masterEntries]);
+
+  const handwritingVocabPool = useMemo(() => {
+    const seen = new Set<string>();
+    const out: { word: string; pinyin?: string; meaning: string; level?: string }[] = [];
+    for (const e of allEntries) {
+      const k = e.word.toLowerCase();
+      if (seen.has(k)) continue;
+      seen.add(k);
+      out.push({ word: e.word, pinyin: e.pinyin, meaning: e.meaning, level: e.tocfl });
+    }
+    return out;
+  }, [allEntries]);
 
   const tocflOptions = useMemo(() => {
     const present = new Set(allEntries.map((e) => e.tocfl));
@@ -548,21 +580,26 @@ export default function MasterDictionaryScreen() {
         { input: cleanInput },
         { timeout: 60000 }
       );
-      const analyzed: AnalyzedWordItem[] = (analyzeRes.data?.data || []).map((item: any) => ({
-        word: String(item?.word || "").trim(),
-        pinyin: String(item?.pinyin || "").trim(),
-        meaning: String(item?.meaning || "").trim(),
-        tocfl: String(item?.tocfl || "TOCFL A2").trim(),
-        topic: String(item?.topic || "Tính chất & Chung").trim(),
-        examples: Array.isArray(item?.examples)
+      const analyzed: AnalyzedWordItem[] = (analyzeRes.data?.data || []).map((item: any) => {
+        const baseMeaning = String(item?.meaning || "").trim();
+        const rawEx = Array.isArray(item?.examples)
           ? item.examples
               .map((e: any) => ({
+                meaning: String(e?.meaning || baseMeaning).trim(),
                 cn: String(e?.cn || e?.zh || "").trim(),
                 vn: String(e?.vn || e?.vi || "").trim(),
               }))
               .filter((e: any) => e.cn && e.vn)
-          : [],
-      }));
+          : [];
+        return {
+          word: String(item?.word || "").trim(),
+          pinyin: String(item?.pinyin || "").trim(),
+          meaning: baseMeaning,
+          tocfl: String(item?.tocfl || "TOCFL A2").trim(),
+          topic: String(item?.topic || "Tính chất & Chung").trim(),
+          examples: dedupeUsagesByMeaning(rawEx, baseMeaning),
+        };
+      });
       if (!analyzeRes.data?.success || analyzed.length === 0) {
         setAddError("AI không phân tích được từ nào, vui lòng kiểm tra lại nội dung nhập.");
         return;
@@ -621,7 +658,9 @@ export default function MasterDictionaryScreen() {
           inferTopicFromMeaning(item.meaning || "");
         const cluster = getSemanticCluster(w);
         const exList =
-          item.examples.length > 0 ? item.examples : [{ cn: "", vn: "" }];
+          item.examples.length > 0
+            ? dedupeUsagesByMeaning(item.examples, item.meaning)
+            : [{ meaning: item.meaning, cn: "", vn: "" }];
         exList.forEach((ex, uIdx) => {
           addedEntries.push({
             id: `added_${nowStamp}_${idx}_${uIdx}`,
@@ -629,7 +668,7 @@ export default function MasterDictionaryScreen() {
             usageNum: exList.length > 1 ? uIdx + 1 : undefined,
             usageTotal: exList.length > 1 ? exList.length : undefined,
             pinyin: item.pinyin,
-            meaning: item.meaning,
+            meaning: ex.meaning || item.meaning,
             exampleCn: ex.cn,
             exampleVn: ex.vn,
             tocfl,
@@ -1010,7 +1049,51 @@ export default function MasterDictionaryScreen() {
               <MaterialIcons name="close" size={16} color={colors.textMuted} />
             </TouchableOpacity>
           ) : null}
+          <TouchableOpacity
+            onPress={() => setShowHandwriting((v) => !v)}
+            style={[
+              styles.drawToggleBtn,
+              {
+                borderColor: showHandwriting ? colors.blue : colors.border,
+                backgroundColor: showHandwriting ? colors.blue : colors.surface,
+              },
+            ]}
+          >
+            <MaterialIcons
+              name="draw"
+              size={14}
+              color={showHandwriting ? "#FFF" : colors.blue}
+            />
+            <Text
+              style={{
+                fontSize: 11,
+                fontWeight: "700",
+                color: showHandwriting ? "#FFF" : colors.blue,
+              }}
+            >
+              Vẽ nét
+            </Text>
+          </TouchableOpacity>
         </View>
+
+        {showHandwriting ? (
+          <View
+            style={[
+              styles.handwritingBox,
+              { borderColor: colors.border, backgroundColor: colors.background },
+            ]}
+          >
+            <HandwritingCanvas
+              width={260}
+              height={175}
+              vocabList={handwritingVocabPool}
+              onSelectCharacter={(selected) => {
+                setSearch(selected);
+                setShowHandwriting(false);
+              }}
+            />
+          </View>
+        ) : null}
 
         <View style={styles.wrapRow}>
           {tocflOptions.map((lv) => {
@@ -1343,9 +1426,14 @@ export default function MasterDictionaryScreen() {
                     </Text>
 
                     {item.examples.length > 0 ? (
-                      <View style={{ marginTop: 4, gap: 3, borderTopWidth: 1, borderTopColor: gridBorder, paddingTop: 4 }}>
+                      <View style={{ marginTop: 4, gap: 4, borderTopWidth: 1, borderTopColor: gridBorder, paddingTop: 4 }}>
                         {item.examples.map((ex, eIdx) => (
                           <View key={eIdx}>
+                            {item.examples.length > 1 && ex.meaning ? (
+                              <Text style={{ fontSize: 11.5, fontWeight: "700", color: colors.blue }}>
+                                {eIdx + 1}. {ex.meaning}
+                              </Text>
+                            ) : null}
                             <Text style={{ fontSize: 12, color: colors.text }}>{ex.cn}</Text>
                             <Text style={{ fontSize: 11, color: colors.textMuted }}>{ex.vn}</Text>
                           </View>
@@ -1471,6 +1559,22 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   searchInput: { flex: 1, fontSize: 13, paddingVertical: 0 },
+  drawToggleBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 6,
+    borderWidth: 1,
+  },
+  handwritingBox: {
+    borderWidth: 1,
+    borderRadius: 10,
+    padding: 8,
+    maxHeight: 390,
+    overflow: "hidden",
+  },
   wrapRow: {
     flexDirection: "row",
     flexWrap: "wrap",
